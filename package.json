@@ -25,13 +25,13 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.108.2",
-    "next": "^16.2.9",
+    "next": "^16.4.5",
     "pdf-lib": "1.17.1",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "saxes": "6.0.0",
     "server-only": "^0.0.1",
-    "sharp": "0.34.5",
+    "sharp": "0.35.6",
     "yauzl": "3.4.0"
   },
   "devDependencies": {
