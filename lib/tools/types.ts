@@ -1,3 +1,9 @@
+export type ToolExecutionContext = {
+  conversationId: string;
+  turnId: string;
+  source: string;
+};
+
 export type ToolDefinition = {
   name: string;
   description: string;
@@ -18,6 +24,10 @@ export type ToolResultContentBlock =
   | {
       type: "text";
       text: string;
+    }
+  | {
+      type: "document";
+      source: { type: "base64"; media_type: "application/pdf"; data: string };
     }
   | {
       type: "image";

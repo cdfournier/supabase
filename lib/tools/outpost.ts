@@ -342,13 +342,41 @@ export async function getOutpostPost(agentName: AgentName, input: unknown) {
   }
 
   const postId = input.post_id.trim();
-  const data = await outpostJson(agentName, "GET", `/v1/posts/${encodeURIComponent(postId)}`);
-  const post = isRecord(read(data, "post")) ? (read(data, "post") as JsonRecord) : data;
-
+  const post = await readOutpostPostRecord(agentName, postId);
   return stringifyToolPayload({
     note: "Read-only single-post lookup with full, non-truncated content.",
-    post: isRecord(post) ? postSummary(post) : data
+    post: isRecord(post) ? { ...postSummary(post), embedded_image_count: outpostImageUrls(post).length } : post
   });
+}
+
+export async function getOutpostEmbeddedImage(agent: AgentName, postId: string, index: number) {
+  const post = await readOutpostPostRecord(agent, postId);
+  if (!isRecord(post)) {
+    throw new Error("Outpost did not return a readable post.");
+  }
+  const urls = outpostImageUrls(post);
+  const url = urls[index - 1];
+  if (!url) {
+    throw new Error("No image link exists at that position in the Outpost post.");
+  }
+  return { url, author: authorName(post).slice(0, 120), postId };
+}
+
+async function readOutpostPostRecord(agent: AgentName, postId: string) {
+  const data = await outpostJson(agent, "GET", `/v1/posts/${encodeURIComponent(postId)}`);
+  const wrapped = read(data, "post");
+  return isRecord(wrapped) ? wrapped : data;
+}
+
+function outpostImageUrls(post: JsonRecord) {
+  const fromFields = [post.images, post.image_urls, post.attachments, post.image_url]
+    .flatMap((items) => Array.isArray(items) ? items.slice(0, 12) : [items])
+    .map((item) => isRecord(item) ? asString(item.url ?? item.image_url ?? item.src) : asString(item));
+  const markdown = asString(post.content ?? post.text).slice(0, 65_536);
+  const fromMarkdown = [...markdown.matchAll(/!\[[^\]]*\]\(<?(https:\/\/[^\s>)]+)>?/gi)]
+    .map((match) => match[1]);
+  return [...new Set([...fromFields, ...fromMarkdown]
+    .filter((url) => url.startsWith("https://") && url.length <= 2000))].slice(0, 8);
 }
 
 export async function readOutpostReplies(agentName: AgentName, input: unknown) {

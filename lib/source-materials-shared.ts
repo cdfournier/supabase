@@ -29,12 +29,15 @@ export type WorkTraceItem = {
   result_chars?: number;
 };
 
+export type KeepsakeChatCopy = { id: string; title: string; size_bytes: number };
+
 export type AssistantMessageContent = {
   type: "assistant_message";
   text: string;
   work_trace?: WorkTraceItem[];
   work_duration_ms?: number;
   runtime_turn?: RuntimeTurnOutcome;
+  keepsake_copies?: KeepsakeChatCopy[];
 };
 
 export type RuntimeTurnOutcome = {
@@ -163,9 +166,10 @@ export function buildAssistantMessageContent(
   text: string,
   workTrace: WorkTraceItem[],
   workDurationMs: number,
-  runtimeTurn?: RuntimeTurnOutcome
+  runtimeTurn?: RuntimeTurnOutcome,
+  keepsakeCopies: KeepsakeChatCopy[] = []
 ): string | AssistantMessageContent {
-  if (!workTrace.length && !runtimeTurn) {
+  if (!workTrace.length && !runtimeTurn && !keepsakeCopies.length) {
     return text;
   }
 
@@ -174,8 +178,19 @@ export function buildAssistantMessageContent(
     text,
     work_trace: workTrace,
     work_duration_ms: Math.max(0, Math.round(workDurationMs)),
-    ...(runtimeTurn ? { runtime_turn: runtimeTurn } : {})
+    ...(runtimeTurn ? { runtime_turn: runtimeTurn } : {}),
+    ...(keepsakeCopies.length ? { keepsake_copies: keepsakeCopies } : {})
   };
+}
+
+export function keepsakeChatCopiesFromContent(content: unknown): KeepsakeChatCopy[] {
+  if (!isAssistantMessageContent(content) || !Array.isArray(content.keepsake_copies)) {
+    return [];
+  }
+  return content.keepsake_copies.filter((copy) =>
+    copy && typeof copy.id === "string" && /^[a-f0-9-]{36}$/i.test(copy.id) &&
+    typeof copy.title === "string" && typeof copy.size_bytes === "number"
+  );
 }
 
 export function workTraceFromContent(content: unknown): WorkTraceItem[] {

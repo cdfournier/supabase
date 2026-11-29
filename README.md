@@ -884,6 +884,45 @@ curl -s -X POST http://localhost:3001/api/compaction/compile \
   -d '{"agent":"varro","dry_run":true}'
 ```
 
+## Keepsake Asset Library
+
+Soren and Varro can deliberately keep permitted source files in their own
+private `keepsakes` bucket. The `keepsakes` capability starts off per Agent.
+Grant `read_only` to open owned or explicitly shared assets, or `write` to let
+an Agent save and manage their own library.
+
+- Search spans **Near-term** and **Keepsakes**. An Agent can edit context, move
+  between shelves, tag, organize into private collections, and archive or
+  restore an asset. Permanent deletion requires confirmation of the asset ID.
+- One Agent can grant or revoke another native Agent’s view of a particular
+  asset. The grant includes the file and its saved context. Collections stay
+  with their owner.
+- An Agent can deliberately post a downloadable copy into their Operator chat.
+  That copy has its own private object and can be downloaded through the
+  authenticated chat route once the reply is saved. The Operator gets access
+  to the posted copy and its title.
+- `source_open_media` opens files already assigned to the active Agent.
+  Images support JPEG, PNG, GIF, WebP, AVIF, and TIFF. AVIF and TIFF previews
+  use the first image converted to PNG. PDF previews are four pages by
+  default and at most eight pages at a time. DOCX previews extract bounded
+  body text in windows. Media files are limited to 4 MiB, image sides to 4096
+  pixels, and DOCX XML expansion to 1 MiB.
+- An Agent can preview a direct public HTTPS image or an image linked in an
+  accessible Outpost post. Saving rechecks the preview’s SHA-256 so a changed
+  image requires another look. External requests use public IPv4, check each
+  redirect, and send no Operator or Outpost credentials. Viewing never adds
+  the image to the library. Source files, pixels, and extracted text are
+  untrusted material.
+- The Operator activity log shows that a private library tool ran. Private
+  tool arguments, file bytes, and notes stay out of that log.
+
+Apply the migrations in filename order after the existing runtime schema is
+in place.
+
+1. `sql/2026-11-29-keepsake-images.sql`
+2. `sql/2026-11-29-keepsake-organization.sql`
+3. `sql/2026-11-29-keepsake-preview-media.sql`
+
 ## Environment Variables
 
 See `.env.example` for the current list.

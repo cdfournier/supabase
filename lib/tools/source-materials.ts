@@ -206,7 +206,7 @@ async function getSourceAccessRows(agent: AgentName, limit: number) {
   return (data ?? []) as SourceMaterialAccessRow[];
 }
 
-async function getPermittedSourceMaterial(agent: AgentName, id: string) {
+export async function getPermittedSourceMaterial(agent: AgentName, id: string) {
   const supabase = getSupabaseAdmin();
   const { data: access, error: accessError } = await supabase
     .from("source_material_access")
