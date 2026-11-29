@@ -63,25 +63,19 @@ export type RoomRefreshTriggerClaim = RoomRefreshTrigger & {
 const NATIVE_AGENTS: AgentName[] = ["soren", "varro"];
 const HIGH_CHARS = 120_000;
 
-export async function claimRoomRefreshTrigger(
-  agent: AgentName,
-  conversationId: string,
-  options: { maintenanceOnly?: boolean } = {}
-): Promise<RoomRefreshTriggerClaim | null> {
-  if (!NATIVE_AGENTS.includes(agent)) {
-    return null;
-  }
-
-  const trigger = await queueRoomRefreshTrigger(agent, conversationId, options);
-
-  if (!trigger) {
-    return null;
-  }
-
-  const supabase = getSupabaseAdmin();
-  const claimableStatuses = trigger.stage === "maintenance_100"
+function claimableStatuses(trigger: RoomRefreshTrigger): RoomRefreshTriggerStatus[] {
+  return trigger.stage === "maintenance_100"
     ? ["queued", "waiting_for_active_turn", "maintenance_pending", "failed"]
     : ["queued", "waiting_for_active_turn"];
+}
+
+export function canClaimRoomRefreshTrigger(trigger: RoomRefreshTrigger) {
+  return claimableStatuses(trigger).includes(trigger.status);
+}
+
+// The caller must own the room before moving the durable trigger into delivery.
+export async function claimRoomRefreshTrigger(trigger: RoomRefreshTrigger): Promise<RoomRefreshTriggerClaim | null> {
+  const supabase = getSupabaseAdmin();
   const { data, error } = await supabase
     .from("room_refresh_trigger_receipts")
     .update({
@@ -91,7 +85,8 @@ export async function claimRoomRefreshTrigger(
       updated_at: new Date().toISOString()
     })
     .eq("id", trigger.id)
-    .in("status", claimableStatuses)
+    .in("status", claimableStatuses(trigger))
+    .eq("attempts", trigger.attempts)
     .select("*")
     .maybeSingle();
 
@@ -124,6 +119,10 @@ export async function queueRoomRefreshTrigger(
   conversationId: string,
   options: { maintenanceOnly?: boolean } = {}
 ): Promise<RoomRefreshTrigger | null> {
+  if (!NATIVE_AGENTS.includes(agent)) {
+    return null;
+  }
+
   const supabase = getSupabaseAdmin();
   const messages = await loadConversationMessages(supabase, conversationId);
   const checkpoint = latestCompactionCheckpoint(messages);

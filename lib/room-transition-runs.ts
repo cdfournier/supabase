@@ -236,18 +236,15 @@ export async function cancelRoomTransition(id: string, reason?: string) {
   return { changed: true, error: null, run: next };
 }
 
-export async function activeRoomTransitionForAgent(agent: AgentName, conversationId: string) {
+export async function activeRoomTransitionForTrigger(triggerReceiptId: string) {
   if (receiptsUnavailable) {
     return null;
   }
   const { data, error } = await getSupabaseAdmin()
     .from("room_transition_runs")
     .select("*")
-    .eq("agent", agent)
-    .eq("conversation_id", conversationId)
+    .eq("trigger_receipt_id", triggerReceiptId)
     .in("status", ["queued", "waiting_for_active_turn", "in_progress", "cancel_requested"])
-    .order("updated_at", { ascending: false })
-    .limit(1)
     .maybeSingle();
   if (error) {
     if (isMissingSchemaError(error)) {
@@ -266,7 +263,7 @@ export async function recentRoomTransitionEvents(runId: string, limit = 8) {
     .from("room_transition_events")
     .select("event_type, message, created_at")
     .eq("run_id", runId)
-    .order("created_at", { ascending: true })
+    .order("created_at", { ascending: false })
     .limit(limit);
   if (error) {
     if (isMissingSchemaError(error)) {
@@ -274,7 +271,7 @@ export async function recentRoomTransitionEvents(runId: string, limit = 8) {
     }
     throw new Error(`Could not read Room Transition timeline: ${error.message}`);
   }
-  return data ?? [];
+  return data?.reverse() ?? [];
 }
 
 export async function reconcileInterruptedRoomTransitions() {

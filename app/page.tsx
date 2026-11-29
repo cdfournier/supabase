@@ -25,6 +25,7 @@ const WHEELS_LIVE_CAMERA_REFRESH_MS = 5000;
 // The room carries coordination state (passengers, driver, queue, and ride
 // log), so it needs a lighter, more responsive cadence than agent turns.
 const WHEELS_LIVE_ROOM_REFRESH_MS = 3000;
+const HOUSEKEEPING_REFRESH_MS = 5000;
 
 async function readJsonResponse<T>(response: Response): Promise<T> {
   const contentType = response.headers.get("content-type") ?? "";
@@ -544,26 +545,23 @@ type AgentHealth = {
     percent: number;
     note: string;
   };
-  room_refresh_trigger?: {
-    stage: "nudge_90" | "invitation_95" | "maintenance_100";
-    status: "waiting_for_active_turn" | "delivering" | "maintenance_pending";
-    pressure_percent: number;
-    updated_at: string | null;
-  } | null;
-  room_transition?: {
-    id: string;
-    trigger: string;
-    status: "queued" | "waiting_for_active_turn" | "in_progress" | "cancel_requested" | "completed" | "deferred" | "cancelled" | "failed" | "interrupted";
-    stage: "queued" | "waiting" | "model" | "tool" | "wrap_up" | "finished";
-    started_at: string | null;
-    updated_at: string;
-    cancellation_requested_at: string | null;
-    last_activity: Record<string, unknown>;
-    timeline: Array<{ event_type: string; message: string; created_at: string }>;
-  } | null;
   usage?: UsageTotals;
   usage_windows?: UsageWindows;
   usage_budgets?: UsageBudgetStatus;
+};
+
+type HousekeepingActivity = {
+  transition: {
+    id: string;
+    status: "queued" | "waiting_for_active_turn" | "in_progress" | "cancel_requested";
+    stage: "queued" | "waiting" | "model" | "tool" | "wrap_up";
+    started_at: string | null;
+    last_activity: Record<string, unknown>;
+    timeline: Array<{ event_type: string; message: string; created_at: string }>;
+  } | null;
+  hold_position?: number;
+  maintenance_pending?: boolean;
+  legacy_activity?: "nudge_90" | "invitation_95" | "maintenance_100" | null;
 };
 
 type CompactionPreview = {
@@ -1100,6 +1098,11 @@ export default function Home() {
     intervalSeconds: 30
   });
   const [health, setHealth] = useState<Health | null>(null);
+  const [housekeeping, setHousekeeping] = useState<{
+    agent: AgentName;
+    activity: HousekeepingActivity;
+  } | null>(null);
+  const [housekeepingRefresh, setHousekeepingRefresh] = useState(0);
   const [wheelsReadiness, setWheelsReadiness] = useState<WheelsReadiness | null>(null);
   const [wheelsReadinessLoading, setWheelsReadinessLoading] = useState(true);
   const [wheelsReadinessError, setWheelsReadinessError] = useState("");
@@ -2067,29 +2070,49 @@ export default function Home() {
   }, [activeMessages.length, selectedAgent]);
 
   useEffect(() => {
-    const hasActiveRoomTransition = Boolean(
-      health?.agents.some((agent) => {
-        const status = agent.room_transition?.status;
-        return status === "queued" || status === "waiting_for_active_turn" || status === "in_progress" || status === "cancel_requested";
-      })
-    );
-
-    if (!hasActiveRoomTransition) {
+    if (activeSurface !== "chat") {
       return;
     }
 
-    const interval = window.setInterval(() => {
-      if (document.hidden) {
+    const controller = new AbortController();
+    let timeout: number | undefined;
+    let loadingActivity = false;
+
+    async function refreshHousekeeping() {
+      if (document.hidden || loadingActivity || controller.signal.aborted) {
         return;
       }
-      void fetch("/api/health", { cache: "no-store" })
-        .then((response) => readJsonResponse<Health & { error?: string }>(response))
-        .then((data) => setHealth(data))
-        .catch(() => undefined);
-    }, 5000);
+      window.clearTimeout(timeout);
+      loadingActivity = true;
+      try {
+        const response = await fetch(`/api/room-transitions?agent=${selectedAgent}`, {
+          cache: "no-store",
+          signal: controller.signal
+        });
+        if (response.ok) {
+          const activity = await readJsonResponse<HousekeepingActivity>(response);
+          if (!controller.signal.aborted) {
+            setHousekeeping({ agent: selectedAgent, activity });
+          }
+        }
+      } catch {
+        // The next poll can recover from a transient request failure.
+      } finally {
+        loadingActivity = false;
+        if (!controller.signal.aborted) {
+          timeout = window.setTimeout(refreshHousekeeping, HOUSEKEEPING_REFRESH_MS);
+        }
+      }
+    }
 
-    return () => window.clearInterval(interval);
-  }, [health]);
+    void refreshHousekeeping();
+    document.addEventListener("visibilitychange", refreshHousekeeping);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timeout);
+      document.removeEventListener("visibilitychange", refreshHousekeeping);
+    };
+  }, [activeSurface, housekeepingRefresh, selectedAgent]);
 
   useEffect(() => {
     const hasActiveFreeMoment = Boolean(freeTime?.active_run);
@@ -2403,28 +2426,6 @@ export default function Home() {
       );
     } finally {
       setCheckpointLoading(false);
-    }
-  }
-
-  async function cancelRoomTransition(transitionId: string) {
-    setCompactionError("");
-    try {
-      const response = await fetch(`/api/room-transitions/${encodeURIComponent(transitionId)}/cancel`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({})
-      });
-      const data = await readJsonResponse<{ error?: string }>(response);
-      if (!response.ok) {
-        throw new Error(data.error || "Could not cancel Room Transition.");
-      }
-      const healthResponse = await fetch("/api/health", { cache: "no-store" });
-      const healthData = await readJsonResponse<Health & { error?: string }>(healthResponse);
-      if (healthResponse.ok) {
-        setHealth(healthData);
-      }
-    } catch (cancelError) {
-      setCompactionError(cancelError instanceof Error ? cancelError.message : "Could not cancel Room Transition.");
     }
   }
 
@@ -3865,7 +3866,6 @@ export default function Home() {
           compileLoading={compileLoading}
           expanded={controlPanels.runtime}
           health={health}
-          onCancelRoomTransition={cancelRoomTransition}
           onCompileProposal={compileCompactionProposal}
           onToggle={() => toggleControlPanel("runtime")}
           onLoadApprovedProposal={loadApprovedCompactionProposal}
@@ -4165,6 +4165,15 @@ export default function Home() {
             requestInProgress={chatTurnActionInProgress}
             turn={activeChatTurn}
           />
+          {housekeeping?.agent === selectedAgent ? (
+            <HousekeepingActivityAudit
+              key={housekeeping.activity.transition?.id ?? selectedAgent}
+              activity={housekeeping.activity}
+              agent={selectedAgent}
+              onChange={() => setHousekeepingRefresh((revision) => revision + 1)}
+              roomBusy={Boolean(activeChatTurn || freeTime?.active_run?.agent === selectedAgent)}
+            />
+          ) : null}
           {sending ? (
             <details className="live-tool-activity" open>
               <summary>
@@ -4583,6 +4592,125 @@ function FreeMomentActivityAudit({
         </div>
       ) : null}
     </>
+  );
+}
+
+function HousekeepingActivityAudit({
+  activity,
+  agent,
+  onChange,
+  roomBusy
+}: {
+  activity: HousekeepingActivity;
+  agent: AgentName;
+  onChange: () => void;
+  roomBusy: boolean;
+}) {
+  const [requestPending, setRequestPending] = useState(false);
+  const [error, setError] = useState("");
+  const { transition, hold_position, maintenance_pending, legacy_activity } = activity;
+  const held = hold_position != null;
+
+  if (!held && !transition && !maintenance_pending && !legacy_activity) {
+    return null;
+  }
+
+  const status = held ? "held" : transition?.status ?? (maintenance_pending ? "maintenance_pending" : "in_progress");
+  const currentActivity = transition?.last_activity.message;
+  const statusLabel = {
+    held: "On hold",
+    queued: "Queued",
+    waiting_for_active_turn: "Waiting for room",
+    cancel_requested: "Stopping safely",
+    maintenance_pending: "Still required",
+    in_progress: transition?.stage === "wrap_up" ? "Wrapping up" : "In progress"
+  }[status];
+  const description = {
+    held: roomBusy
+      ? "Housekeeping is on hold for your conversation. Wait for the current activity to finish before resuming."
+      : "Housekeeping is on hold for your conversation. Resume when you’re ready.",
+    queued: "Queued for the next safe boundary.",
+    waiting_for_active_turn: "Waiting for the active room turn to finish.",
+    cancel_requested: "Stopping after the current activity.",
+    maintenance_pending: "A Room Refresh is still required before ordinary work can resume.",
+    in_progress: typeof currentActivity === "string"
+      ? currentActivity
+      : legacy_activity && legacy_activity !== "maintenance_100"
+        ? "Delivering a Room Review invitation."
+        : "Room Refresh maintenance is running."
+  }[status];
+  const elapsed = transition?.started_at ? formatElapsedDuration(transition.started_at) : null;
+
+  async function requestAction() {
+    if (requestPending || (held && roomBusy)) {
+      return;
+    }
+    const cancelPath = transition
+      ? `/api/room-transitions/${encodeURIComponent(transition.id)}/cancel`
+      : null;
+    const path = held ? "/api/room-transitions" : cancelPath;
+    if (!path) {
+      return;
+    }
+    const fallback = held ? "Could not resume housekeeping." : "Could not cancel housekeeping.";
+    setRequestPending(true);
+    setError("");
+    try {
+      const response = await fetch(path, {
+        method: "POST",
+        ...(held ? {
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ agent, hold_position })
+        } : {})
+      });
+      const data = await readJsonResponse<{ error?: string }>(response);
+      if (!response.ok) {
+        throw new Error(data.error || fallback);
+      }
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : fallback);
+    } finally {
+      setRequestPending(false);
+      onChange();
+    }
+  }
+
+  return (
+    <details className="tool-audit runtime-turn-audit housekeeping-audit" open>
+      <summary>
+        <span>Housekeeping</span>
+        <span>{elapsed ? `${statusLabel} · ${elapsed}` : statusLabel}</span>
+      </summary>
+      <div className="runtime-turn-audit-body">
+        <p role="status">{description}</p>
+        {transition?.timeline.length ? (
+          <details className="housekeeping-timeline">
+            <summary>Activity history</summary>
+            <ol aria-label="Housekeeping activity">
+              {transition.timeline.map((event) => (
+                <li key={`${event.created_at}-${event.event_type}`}>
+                  <time dateTime={event.created_at}>{formatShortTime(event.created_at)}</time>
+                  {event.message}
+                </li>
+              ))}
+            </ol>
+          </details>
+        ) : null}
+        {(held || (transition && status !== "cancel_requested")) ? (
+          <button
+            className="quiet-action runtime-turn-cancel"
+            disabled={requestPending || (held && roomBusy)}
+            onClick={() => void requestAction()}
+            type="button"
+          >
+            {held
+              ? (requestPending ? "Resuming…" : "Resume Housekeeping")
+              : (requestPending ? "Cancelling…" : "Cancel housekeeping")}
+          </button>
+        ) : null}
+        {error ? <p className="error" role="alert">{error}</p> : null}
+      </div>
+    </details>
   );
 }
 
@@ -8012,7 +8140,6 @@ function RuntimeHealthPanel({
   compileLoading,
   expanded,
   health,
-  onCancelRoomTransition,
   onCompileProposal,
   onLoadApprovedProposal,
   onPreviewCompaction,
@@ -8028,7 +8155,6 @@ function RuntimeHealthPanel({
   compileLoading: boolean;
   expanded: boolean;
   health: Health | null;
-  onCancelRoomTransition: (transitionId: string) => void;
   onCompileProposal: () => void;
   onLoadApprovedProposal: () => void;
   onPreviewCompaction: () => void;
@@ -8039,8 +8165,6 @@ function RuntimeHealthPanel({
   const envOk = health ? Object.values(health.env).every(Boolean) : false;
   const pressure = activeHealth?.compaction_pressure;
   const pressurePercent = Math.min(100, Math.max(0, pressure?.percent ?? 0));
-  const roomRefreshTrigger = activeHealth?.room_refresh_trigger ?? null;
-  const roomTransition = activeHealth?.room_transition ?? null;
   const usage24Hours = activeHealth?.usage_windows?.last_24_hours;
   const activeBudget = activeHealth?.usage_budgets?.policies.find(
     (policy) => policy.scope === "agent" && policy.agent === activeHealth?.agent && policy.window_hours === 24
@@ -8194,52 +8318,6 @@ function RuntimeHealthPanel({
                 style={{ width: `${pressurePercent}%` }}
               />
             </div>
-            {roomRefreshTrigger?.status === "delivering" ? (
-              <p className="room-refresh-task" role="status">
-                {roomRefreshTrigger.stage === "maintenance_100"
-                  ? "Housekeeping in progress · Room Refresh maintenance is running."
-                  : "Room Review arrival is being delivered."}
-              </p>
-            ) : null}
-            {roomRefreshTrigger?.status === "waiting_for_active_turn" ? (
-              <p className="room-refresh-task pending" role="status">
-                Housekeeping is staged until the active room turn reaches a safe boundary.
-              </p>
-            ) : null}
-            {roomRefreshTrigger?.status === "maintenance_pending" ? (
-              <p className="room-refresh-task pending" role="status">
-                Housekeeping remains required before ordinary work can resume.
-              </p>
-            ) : null}
-            {roomTransition ? (
-              <div className="room-transition" role="status">
-                <p>
-                  <strong>Room Transition · {roomTransition.status.replaceAll("_", " ")}</strong>
-                  {` · ${roomTransition.trigger.replaceAll("_", " ")} · ${roomTransition.stage}`}
-                </p>
-                <p>{typeof roomTransition.last_activity.message === "string" ? roomTransition.last_activity.message : "Waiting for the next safe step."}</p>
-                {roomTransition.timeline.length ? (
-                  <ol className="room-transition-timeline">
-                    {roomTransition.timeline.map((event) => (
-                      <li key={`${event.created_at}-${event.event_type}`}>
-                        <time dateTime={event.created_at}>{formatShortTime(event.created_at)}</time>
-                        {event.message}
-                      </li>
-                    ))}
-                  </ol>
-                ) : null}
-                {roomTransition.status === "queued" || roomTransition.status === "waiting_for_active_turn" || roomTransition.status === "in_progress" || roomTransition.status === "cancel_requested" ? (
-                  <button
-                    className="quiet-action"
-                    disabled={roomTransition.status === "cancel_requested"}
-                    onClick={() => onCancelRoomTransition(roomTransition.id)}
-                    type="button"
-                  >
-                    {roomTransition.status === "cancel_requested" ? "Stopping safely" : "Cancel Room Transition"}
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
             <p>{health?.compaction.status ?? "unknown"} · {health?.compaction.mode ?? "manual"}</p>
             {activeHealth.conversation.latest_checkpoint_at ? (
               <p>room refresh active; raw transcript retained</p>
