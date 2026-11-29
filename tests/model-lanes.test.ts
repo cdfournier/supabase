@@ -3,7 +3,7 @@ import test from "node:test";
 import { modelLaneForAgent } from "../lib/model-lanes.ts";
 
 test("uses stable built-in defaults when no model environment is configured", () => {
-  assert.deepEqual(modelLaneForAgent("soren", {}), {
+  assert.deepEqual(modelLaneForAgent("soren", { NODE_ENV: "test" }), {
     agent: "soren",
     provider: "anthropic",
     model: "claude-opus-4-6",
@@ -12,11 +12,12 @@ test("uses stable built-in defaults when no model environment is configured", ()
     fallback_model: "claude-opus-4-6"
   });
 
-  assert.equal(modelLaneForAgent("varro", {}).model, "claude-sonnet-4-6");
+  assert.equal(modelLaneForAgent("varro", { NODE_ENV: "test" }).model, "claude-sonnet-4-6");
 });
 
 test("prefers the explicit per-agent lane over the shared default", () => {
   const lane = modelLaneForAgent("soren", {
+    NODE_ENV: "test",
     ANTHROPIC_MODEL: "shared-model",
     ANTHROPIC_MODEL_SOREN: "preview-candidate"
   });
@@ -28,6 +29,7 @@ test("prefers the explicit per-agent lane over the shared default", () => {
 
 test("uses the shared default only when the selected agent has no override", () => {
   const lane = modelLaneForAgent("varro", {
+    NODE_ENV: "test",
     ANTHROPIC_MODEL: "shared-model",
     ANTHROPIC_MODEL_VARRO: "   "
   });
