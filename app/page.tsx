@@ -5,6 +5,7 @@ import {
   type SourceMaterialReference,
   attachmentsFromContent,
   formatBytes,
+  keepsakeChatCopiesFromContent,
   runtimeTurnOutcomeFromContent,
   textFromContent,
   workDurationFromContent,
@@ -4317,6 +4318,7 @@ export default function Home() {
                 ? toolEventsByTurn.get(chatMessage.turn_id) ?? []
                 : [];
             const messageAttachments = attachmentsFromContent(chatMessage.content);
+            const keepsakeCopies = keepsakeChatCopiesFromContent(chatMessage.content);
             const messageWorkTrace = workTraceFromContent(chatMessage.content);
             const messageWorkDuration = workDurationFromContent(chatMessage.content);
             const runtimeTurnOutcome = runtimeTurnOutcomeFromContent(chatMessage.content);
@@ -4351,6 +4353,16 @@ export default function Home() {
                           {attachment.readable_as_text ? " · text-readable" : ""}
                         </small>
                       </span>
+                    ))}
+                  </div>
+                ) : null}
+                {keepsakeCopies.length > 0 ? (
+                  <div className="message-attachments" aria-label="Shared keepsake copies">
+                    {keepsakeCopies.map((copy) => (
+                      <a className="message-attachment" href={`/api/keepsakes/chat-copies/${copy.id}`} key={copy.id}>
+                        Download {copy.title}
+                        <small>{formatBytes(copy.size_bytes)}</small>
+                      </a>
                     ))}
                   </div>
                 ) : null}

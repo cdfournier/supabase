@@ -53,6 +53,8 @@ import {
   type WorkTraceItem
 } from "@/lib/source-materials-shared";
 import { runTool, toolDefinitions } from "@/lib/tools/registry";
+import { keepsakeCopiesForTurn } from "@/lib/tools/keepsakes";
+import type { ToolExecutionContext } from "@/lib/tools/types";
 import { isCurrentWheelsDriver } from "@/lib/tools/wheels";
 import {
   canClaimRoomRefreshTrigger,
@@ -324,6 +326,9 @@ export async function sendAgentMessage(
     );
   }
 
+  const keepsakeCopies = toolEvents.some((event) => event.ok && event.tool_name === "keepsake_share_in_chat")
+    ? await keepsakeCopiesForTurn(agent, conversationId, turnId)
+    : [];
   const position = await nextMessagePosition(supabase, conversationId);
   const userMessage = {
     conversation_id: conversationId,
@@ -349,7 +354,8 @@ export async function sendAgentMessage(
             message: "Cancelled by the Operator after the current activity.",
             tool_actions_completed: toolEvents.filter((toolEvent) => toolEvent.ok).length
           }
-        : undefined
+        : undefined,
+      keepsakeCopies
     )
   };
 
@@ -853,7 +859,11 @@ async function runAnthropicToolLoop({
       };
     }
 
-    const narration = clampWorkTraceText(extractAssistantText(data));
+    // Narration around private tools can repeat details even when their
+    // tool results are redacted below.
+    const narratedPrivateWork = toolUses.some((tool) => isPrivateTool(String(tool.name))) ||
+      toolEvents.some((event) => isPrivateTool(event.tool_name));
+    const narration = narratedPrivateWork ? "" : clampWorkTraceText(extractAssistantText(data));
     if (narration) {
       reportWorkTrace({
         id: `narration-${round}`,
@@ -930,6 +940,7 @@ async function runAnthropicToolLoop({
       conversationId,
       toolEvents,
       reportWorkTrace,
+      context: { conversationId, turnId, source },
       cancellation
     }) : runToolUsesConcurrently({
       agent,
@@ -938,7 +949,8 @@ async function runAnthropicToolLoop({
       turnId,
       conversationId,
       toolEvents,
-      reportWorkTrace
+      reportWorkTrace,
+      context: { conversationId, turnId, source }
     }));
     toolActionsUsed += toolUses.length;
     messages.push({
@@ -955,7 +967,8 @@ async function runToolUsesConcurrently({
   turnId,
   conversationId,
   toolEvents,
-  reportWorkTrace
+  reportWorkTrace,
+  context
 }: {
   agent: AgentName;
   toolUses: AnthropicContentBlock[];
@@ -964,11 +977,13 @@ async function runToolUsesConcurrently({
   conversationId: string;
   toolEvents: RuntimeToolEvent[];
   reportWorkTrace: (item: WorkTraceItem) => void;
+  context?: ToolExecutionContext;
 }) {
   return Promise.all(
     toolUses.map(async (toolUse, index) => {
       const toolUseId = String(toolUse.id ?? "");
       const toolName = String(toolUse.name);
+      const privateTool = isPrivateTool(toolName);
       const activityId = `tool-${toolUseId || `${round}-${index}`}`;
       const activityBase = {
         id: activityId,
@@ -976,18 +991,18 @@ async function runToolUsesConcurrently({
         round,
         tool_name: toolName,
         label: describeToolActivity(toolName),
-        detail: describeToolInput(toolUse.input)
+        detail: privateTool ? "" : describeToolInput(toolUse.input)
       };
 
       reportWorkTrace({ ...activityBase, status: "working" });
-      const result = await runTool(agent, toolName, toolUse.input);
-      const resultText = previewToolContent(result.content);
+      const result = await runTool(agent, toolName, toolUse.input, context);
+      const resultText = privateTool ? "Private keepsake operation." : previewToolContent(result.content);
       const event: RuntimeToolEvent = {
         turn_id: turnId,
         round,
         tool_use_id: toolUseId,
         tool_name: toolName,
-        tool_input: toolUse.input,
+        tool_input: privateTool ? {} : toolUse.input,
         ok: result.ok,
         result_preview: clampHistoryText(resultText, 2000),
         result_chars: resultText.length
@@ -1021,6 +1036,7 @@ async function runToolUsesSequentially({
   conversationId,
   toolEvents,
   reportWorkTrace,
+  context,
   cancellation
 }: {
   agent: AgentName;
@@ -1030,6 +1046,7 @@ async function runToolUsesSequentially({
   conversationId: string;
   toolEvents: RuntimeToolEvent[];
   reportWorkTrace: (item: WorkTraceItem) => void;
+  context?: ToolExecutionContext;
   cancellation?: RuntimeTurnCancellation;
 }) {
   const results: Array<{ type: "tool_result"; tool_use_id: unknown; content: unknown; is_error: boolean }> = [];
@@ -1040,6 +1057,7 @@ async function runToolUsesSequentially({
     throwIfForceStopped(cancellation);
     const toolUseId = String(toolUse.id ?? "");
     const toolName = String(toolUse.name);
+    const privateTool = isPrivateTool(toolName);
     const activityId = `tool-${toolUseId || `${round}-${index}`}`;
     const activityBase = {
       id: activityId,
@@ -1047,7 +1065,7 @@ async function runToolUsesSequentially({
       round,
       tool_name: toolName,
       label: describeToolActivity(toolName),
-      detail: describeToolInput(toolUse.input)
+      detail: privateTool ? "" : describeToolInput(toolUse.input)
     };
 
     if (isCancellationRequested(cancellation)) {
@@ -1065,14 +1083,14 @@ async function runToolUsesSequentially({
 
     cancellation?.onPhaseChange?.("tool");
     reportWorkTrace({ ...activityBase, status: "working" });
-    const result = await runTool(agent, toolName, toolUse.input);
-    const resultText = previewToolContent(result.content);
+    const result = await runTool(agent, toolName, toolUse.input, context);
+    const resultText = privateTool ? "Private keepsake operation." : previewToolContent(result.content);
     const event: RuntimeToolEvent = {
       turn_id: turnId,
       round,
       tool_use_id: toolUseId,
       tool_name: toolName,
-      tool_input: toolUse.input,
+      tool_input: privateTool ? {} : toolUse.input,
       ok: result.ok,
       result_preview: clampHistoryText(resultText, 2000),
       result_chars: resultText.length
@@ -1428,8 +1446,8 @@ function previewToolContent(content: unknown) {
         return typeof typedBlock.text === "string" ? typedBlock.text : "";
       }
 
-      if (typedBlock.type === "image") {
-        return "[image block omitted from tool preview]";
+      if (typedBlock.type === "image" || typedBlock.type === "document") {
+        return `[${typedBlock.type} block omitted from tool preview]`;
       }
 
       return JSON.stringify(block);
@@ -1448,7 +1466,15 @@ function clampWorkTraceText(text: string) {
   return `${normalized.slice(0, 697).trimEnd()}…`;
 }
 
+function isPrivateTool(toolName: string) {
+  return toolName.startsWith("keepsake_");
+}
+
 function describeToolActivity(toolName: string) {
+  if (isPrivateTool(toolName)) {
+    return "Using the private keepsake library";
+  }
+
   const labels: Record<string, string> = {
     world_status: "Checking the World",
     world_look: "Looking around in the World",

@@ -198,7 +198,7 @@ function directDeliveryCandidate(attachment: SourceMaterialReference) {
   return null;
 }
 
-function detectDeliveryCandidate(buffer: Buffer) {
+export function detectDeliveryCandidate(buffer: Buffer) {
   if (isPng(buffer)) {
     return { kind: "image" as const, mediaType: "image/png" };
   }

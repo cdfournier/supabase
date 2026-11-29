@@ -17,6 +17,7 @@ export type CapabilitySurface =
   | "world"
   | "web"
   | "source_materials"
+  | "keepsakes"
   | "free_moments"
   | "wake_appointments"
   | "live_sessions"
@@ -205,6 +206,16 @@ const DEFAULT_SURFACES: Omit<CapabilityRow, "agent" | "updated_at">[] = [
     notes: "Operator-managed files assigned to the active agent."
   },
   {
+    surface: "keepsakes",
+    access_level: "off",
+    default_bias: "save deliberately",
+    requires_operator_approval: false,
+    notify_operator: "audit_only",
+    max_actions_per_moment: null,
+    quiet_mode: true,
+    notes: "Private Agent-owned keepsake assets. Operator enables this capability per Agent."
+  },
+  {
     surface: "free_moments",
     access_level: "write",
     default_bias: "pass-friendly",
@@ -390,6 +401,19 @@ const TOOL_SURFACES: Record<string, ToolSurfaceRule> = {
   source_list_materials: { surface: "source_materials", action: "read" },
   source_get_material: { surface: "source_materials", action: "read" },
   source_read_text: { surface: "source_materials", action: "read" },
+  source_open_media: { surface: "source_materials", action: "read" },
+  keepsake_save_image: { surface: "keepsakes", action: "write" },
+  keepsake_save_media: { surface: "keepsakes", action: "write" },
+  keepsake_preview_external_image: { surface: "keepsakes", action: "read" },
+  keepsake_save_external_image: { surface: "keepsakes", action: "write" },
+  keepsake_list: { surface: "keepsakes", action: "read" },
+  keepsake_view: { surface: "keepsakes", action: "read" },
+  keepsake_set_archive_state: { surface: "keepsakes", action: "write" },
+  keepsake_update_context: { surface: "keepsakes", action: "write" },
+  keepsake_set_collection: { surface: "keepsakes", action: "write" },
+  keepsake_set_share: { surface: "keepsakes", action: "write" },
+  keepsake_delete: { surface: "keepsakes", action: "write" },
+  keepsake_share_in_chat: { surface: "keepsakes", action: "write" },
   eyes_join_session: { surface: "eyes", action: "write" },
   eyes_get_session: { surface: "eyes", action: "read" },
   eyes_observe: { surface: "eyes", action: "write" },
