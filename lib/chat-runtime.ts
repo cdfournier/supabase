@@ -55,6 +55,7 @@ import {
 import { runTool, toolDefinitions } from "@/lib/tools/registry";
 import { isCurrentWheelsDriver } from "@/lib/tools/wheels";
 import {
+  canClaimRoomRefreshTrigger,
   claimRoomRefreshTrigger,
   completeRoomRefreshTrigger,
   deferRoomRefreshTrigger,
@@ -69,12 +70,13 @@ import {
   releaseRoomActivity
 } from "@/lib/room-activity";
 import {
-  activeRoomTransitionForAgent,
+  activeRoomTransitionForTrigger,
   reconcileInterruptedRoomTransitions,
   registerRoomTransitionController,
   updateRoomTransitionActivity
 } from "@/lib/room-transition-runs";
 import { RuntimeTurnCancelController } from "@/lib/free-moment-cancel-controller";
+import { keepHousekeepingOnHold, releaseHousekeepingChatHold } from "@/lib/room-refresh-chat-hold";
 
 type AnthropicMessage = {
   role: "user" | "assistant";
@@ -217,7 +219,7 @@ export async function sendAgentMessage(
   const supabase = getSupabaseAdmin();
   const conversationId = await ensureConversation(supabase, agent);
   if (shouldGateForRequiredRoomRefresh(source)) {
-    await settleRequiredRoomRefreshBeforeOrdinaryWork(agent, conversationId);
+    await settleRequiredRoomRefreshBeforeOrdinaryWork(agent, conversationId, source);
   }
   const turnId = options.turnId ?? randomUUID();
   const existingMessages = await loadConversationMessages(supabase, conversationId);
@@ -506,7 +508,8 @@ async function queueRoomRefreshCapacityTrigger(agent: AgentName, conversationId:
   }
 
   const trigger = await queueRoomRefreshTrigger(agent, conversationId);
-  if (!trigger) {
+  if (!trigger || !canClaimRoomRefreshTrigger(trigger) ||
+      await keepHousekeepingOnHold(conversationId, trigger.cycle_checkpoint_position)) {
     return;
   }
 
@@ -516,54 +519,76 @@ async function queueRoomRefreshCapacityTrigger(agent: AgentName, conversationId:
   }
 }
 
-/**
- * Capacity arrivals run only after the room's current owner has released it.
- * Chat and Free Moment lifecycles call this from their safe boundaries.
- */
+/** A safe boundary ends one turn. The Operator can keep the whole chat open. */
 export async function deliverQueuedRoomRefreshAfterSafeBoundary(agent: AgentName, conversationId: string) {
   await reconcileInterruptedRoomTransitions();
   if (!(await hasCompactionWriteAccess(agent))) {
     return;
   }
 
-  const active = activeRoomActivity(agent);
-  if (active) {
-    const queued = await queueRoomRefreshTrigger(agent, conversationId);
-    if (queued) {
-      await deferRoomRefreshTrigger(queued, active);
-    }
+  const queued = await queueRoomRefreshTrigger(agent, conversationId);
+  if (!queued || !canClaimRoomRefreshTrigger(queued) ||
+      await keepHousekeepingOnHold(conversationId, queued.cycle_checkpoint_position)) {
     return;
   }
 
-  const trigger = await claimRoomRefreshTrigger(agent, conversationId);
-  if (!trigger) {
-    return;
-  }
-
-  const activity = claimRoomActivity({ agent, id: trigger.id, kind: "room_refresh" });
+  const activity = claimRoomActivity({ agent, id: queued.id, kind: "room_refresh" });
   if (!activity.claimed) {
-    await deferRoomRefreshTrigger(trigger, activity.active);
+    await deferRoomRefreshTrigger(queued, activity.active);
     return;
   }
 
   try {
-    await deliverRoomRefreshTrigger(agent, trigger);
+    const trigger = await claimRoomRefreshTrigger(queued);
+    if (trigger) {
+      await deliverRoomRefreshTrigger(agent, trigger);
+    }
   } finally {
-    releaseRoomActivity(agent, trigger.id);
+    releaseRoomActivity(agent, queued.id);
   }
 }
 
-async function settleRequiredRoomRefreshBeforeOrdinaryWork(agent: AgentName, conversationId: string) {
+export async function resumeHeldRoomRefresh(agent: AgentName, conversationId: string, holdPosition: number) {
+  const activityId = randomUUID();
+  const room = claimRoomActivity({ agent, id: activityId, kind: "room_refresh" });
+  if (!room.claimed) {
+    return { resumed: false, error: "Wait for the current room activity to finish before resuming housekeeping." };
+  }
+
+  try {
+    if (!(await releaseHousekeepingChatHold(conversationId, holdPosition))) {
+      return { resumed: false, error: "The housekeeping hold has already changed." };
+    }
+  } finally {
+    releaseRoomActivity(agent, activityId);
+  }
+
+  void deliverQueuedRoomRefreshAfterSafeBoundary(agent, conversationId).catch((error) => {
+    console.error("Could not deliver resumed housekeeping.", error);
+  });
+  return { resumed: true, error: null };
+}
+
+async function settleRequiredRoomRefreshBeforeOrdinaryWork(agent: AgentName, conversationId: string, source: string) {
   if (!(await hasCompactionWriteAccess(agent))) {
     return;
   }
 
   const trigger = await queueRoomRefreshTrigger(agent, conversationId, { maintenanceOnly: true });
-  const active = activeRoomActivity(agent);
-  if (trigger && active) {
-    await deferRoomRefreshTrigger(trigger, active);
-  } else if (trigger) {
-    await deliverQueuedRoomRefreshAfterSafeBoundary(agent, conversationId);
+  if (trigger && canClaimRoomRefreshTrigger(trigger)) {
+    if (await keepHousekeepingOnHold(conversationId, trigger.cycle_checkpoint_position)) {
+      return;
+    }
+
+    const active = activeRoomActivity(agent);
+    if (active) {
+      await deferRoomRefreshTrigger(trigger, active);
+      if (source === "free_time" && active.kind === "free_moment") {
+        return;
+      }
+    } else {
+      await deliverQueuedRoomRefreshAfterSafeBoundary(agent, conversationId);
+    }
   }
 
   if (await hasRequiredRoomRefreshMaintenance(agent, conversationId)) {
@@ -572,7 +597,7 @@ async function settleRequiredRoomRefreshBeforeOrdinaryWork(agent: AgentName, con
 }
 
 async function deliverRoomRefreshTrigger(agent: AgentName, trigger: RoomRefreshTriggerClaim) {
-  const transition = await activeRoomTransitionForAgent(agent, trigger.conversation_id);
+  const transition = await activeRoomTransitionForTrigger(trigger.id);
   const cancellation = new RuntimeTurnCancelController();
   const unregisterCancellation = transition
     ? registerRoomTransitionController(transition.id, cancellation)
