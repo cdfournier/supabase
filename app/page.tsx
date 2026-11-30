@@ -961,7 +961,7 @@ type WheelsRoomResponse = {
   source?: string;
 } & Partial<WheelsRoomState>;
 
-type ControlPanelKey = "runtime" | "wheels" | "freeMoments" | "launchpad" | "wake" | "packetSignals";
+type ControlPanelKey = "runtime" | "keepsakes" | "wheels" | "freeMoments" | "launchpad" | "wake" | "packetSignals";
 type ControlPanelState = Record<ControlPanelKey, boolean>;
 
 const defaultAgent: AgentName = "soren";
@@ -972,6 +972,7 @@ const liveTranscriptLimit = 120;
 const chatTurnPollMs = 1500;
 const expandedControlPanels: ControlPanelState = {
   runtime: true,
+  keepsakes: true,
   wheels: true,
   freeMoments: true,
   launchpad: true,
@@ -980,6 +981,7 @@ const expandedControlPanels: ControlPanelState = {
 };
 const collapsedControlPanels: ControlPanelState = {
   runtime: false,
+  keepsakes: false,
   wheels: false,
   freeMoments: false,
   launchpad: false,
@@ -3878,6 +3880,11 @@ export default function Home() {
           onPreviewCompaction={previewCompaction}
           savedProposalError={savedProposalError}
           savedProposalLoading={savedProposalLoading}
+        />
+
+        <KeepsakeSettingsPanel
+          expanded={controlPanels.keepsakes}
+          onToggle={() => toggleControlPanel("keepsakes")}
         />
 
         <WheelsReadinessPanel
@@ -8148,7 +8155,7 @@ function WheelsReadinessPanel({
   );
 }
 
-function KeepsakeControls() {
+function KeepsakeSettingsPanel({ expanded, onToggle }: { expanded: boolean; onToggle: () => void }) {
   const [settings, setSettings] = useState<KeepsakeSetting[] | null>(null);
   const [error, setError] = useState("");
 
@@ -8171,19 +8178,34 @@ function KeepsakeControls() {
   }, [load]);
 
   return (
-    <section className="free-time-budgets" aria-label="Keepsake settings">
-      <div>
-        <strong>Keepsakes</strong>
-        <p>Set access to each Agent’s private library. Requiring approval pauses their Keepsake tools until you clear the hold.</p>
+    <section className={`health-panel ${expanded ? "" : "collapsed"}`} aria-labelledby="keepsake-settings-heading">
+      <div className="health-heading">
+        <h2 id="keepsake-settings-heading">
+          <button
+            aria-controls="keepsake-settings-body"
+            aria-expanded={expanded}
+            className="health-toggle"
+            onClick={onToggle}
+            type="button"
+          >
+            <span>Keepsakes</span>
+            <span className="health-toggle-icon" aria-hidden="true">{expanded ? "-" : "+"}</span>
+          </button>
+        </h2>
       </div>
-      {settings?.map((setting) => <KeepsakeSettingRow key={setting.agent} setting={setting} />)}
-      {!settings && !error ? <p className="health-empty">Loading Keepsake settings…</p> : null}
-      {error ? (
-        <>
-          <p className="health-error" role="alert">{error}</p>
-          <button className="quiet-action" onClick={() => void load()} type="button">Try again</button>
-        </>
-      ) : null}
+      <div className="health-panel-body" hidden={!expanded} id="keepsake-settings-body">
+        <p className="health-empty">
+          Requiring approval pauses the Agent’s Keepsake tools until you clear the hold.
+        </p>
+        {settings?.map((setting) => <KeepsakeSettingRow key={setting.agent} setting={setting} />)}
+        {!settings && !error ? <p className="health-empty">Loading Keepsake settings…</p> : null}
+        {error ? (
+          <>
+            <p className="health-error" role="alert">{error}</p>
+            <button className="quiet-action" onClick={() => void load()} type="button">Try again</button>
+          </>
+        ) : null}
+      </div>
     </section>
   );
 }
@@ -8325,7 +8347,6 @@ function RuntimeHealthPanel({
       </div>
 
       <div className="health-panel-body" hidden={!expanded}>
-        <KeepsakeControls />
         {activeHealth ? (
           <>
           <dl className="health-list">
