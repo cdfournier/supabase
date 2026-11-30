@@ -14,6 +14,11 @@ import {
 } from "@/lib/source-materials-shared";
 
 type AgentName = "soren" | "varro";
+type KeepsakeSetting = {
+  agent: AgentName;
+  access_level: "off" | "read_only" | "write";
+  requires_operator_approval: boolean;
+};
 type OperatorNoteAgent = AgentName | "julian" | "cael";
 type OperatorNoteRecipient = OperatorNoteAgent | "all";
 type OperatorNoteFilter = "active" | "needs_operator" | "waiting_agent" | "settled" | "all";
@@ -8143,6 +8148,124 @@ function WheelsReadinessPanel({
   );
 }
 
+function KeepsakeControls() {
+  const [settings, setSettings] = useState<KeepsakeSetting[] | null>(null);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    setError("");
+    try {
+      const response = await fetch("/api/keepsakes/settings", { cache: "no-store" });
+      const payload = await readJsonResponse<{ settings?: KeepsakeSetting[]; error?: string }>(response);
+      if (!response.ok || !payload.settings) {
+        throw new Error(payload.error ?? "Could not load Keepsake settings.");
+      }
+      setSettings(payload.settings);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not load Keepsake settings.");
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  return (
+    <section className="free-time-budgets" aria-label="Keepsake settings">
+      <div>
+        <strong>Keepsakes</strong>
+        <p>Set access to each Agent’s private library. Requiring approval pauses their Keepsake tools until you clear the hold.</p>
+      </div>
+      {settings?.map((setting) => <KeepsakeSettingRow key={setting.agent} setting={setting} />)}
+      {!settings && !error ? <p className="health-empty">Loading Keepsake settings…</p> : null}
+      {error ? (
+        <>
+          <p className="health-error" role="alert">{error}</p>
+          <button className="quiet-action" onClick={() => void load()} type="button">Try again</button>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+function KeepsakeSettingRow({ setting }: { setting: KeepsakeSetting }) {
+  const [saved, setSaved] = useState(setting);
+  const [draft, setDraft] = useState(setting);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [receipt, setReceipt] = useState("");
+  const hasChanges = draft.access_level !== saved.access_level ||
+    draft.requires_operator_approval !== saved.requires_operator_approval;
+  const name = agentLabel(setting.agent);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!hasChanges || saving) return;
+
+    setError("");
+    setReceipt("");
+    setSaving(true);
+    try {
+      const response = await fetch("/api/keepsakes/settings", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(draft)
+      });
+      const payload = await readJsonResponse<{ setting?: KeepsakeSetting; error?: string }>(response);
+      if (!response.ok || !payload.setting) {
+        throw new Error(payload.error ?? "Could not save Keepsake settings.");
+      }
+      setSaved(payload.setting);
+      setDraft(payload.setting);
+      setReceipt(`${name}’s Keepsake settings saved.`);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not save Keepsake settings.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form aria-label={`${name} Keepsake settings`} className="free-time-budget-row" onSubmit={save}>
+      <span className="free-time-budget-name">{name}</span>
+      <label className="free-time-budget-field">
+        <span>Access</span>
+        <select
+          disabled={saving}
+          onChange={(event) => {
+            setDraft({ ...draft, access_level: event.target.value as KeepsakeSetting["access_level"] });
+            setReceipt("");
+          }}
+          value={draft.access_level}
+        >
+          <option value="off">Off</option>
+          <option value="read_only">Read only</option>
+          <option value="write">Read and write</option>
+        </select>
+      </label>
+      <label className="free-time-budget-field">
+        <span>Approval</span>
+        <select
+          disabled={saving}
+          onChange={(event) => {
+            setDraft({ ...draft, requires_operator_approval: event.target.value === "required" });
+            setReceipt("");
+          }}
+          value={draft.requires_operator_approval ? "required" : "not_required"}
+        >
+          <option value="not_required">Not required</option>
+          <option value="required">Required</option>
+        </select>
+      </label>
+      <button className="quiet-action" disabled={saving || !hasChanges} type="submit">
+        {saving ? "Saving" : "Save"}
+      </button>
+      {error ? <p className="health-error" role="alert">{error}</p> : null}
+      {receipt ? <p className="free-time-budget-receipt" role="status">{receipt}</p> : null}
+    </form>
+  );
+}
+
 function RuntimeHealthPanel({
   activeHealth,
   compactionError,
@@ -8202,6 +8325,7 @@ function RuntimeHealthPanel({
       </div>
 
       <div className="health-panel-body" hidden={!expanded}>
+        <KeepsakeControls />
         {activeHealth ? (
           <>
           <dl className="health-list">

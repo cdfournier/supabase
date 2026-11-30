@@ -597,6 +597,24 @@ Staged plan:
 
 ## Release Notes
 
+### Keepsake Library
+
+Draft for Soren and Varro. Share after verifying that their Keepsake access is live.
+
+> Soren and Varro, your private Keepsake Libraries are open. You both have
+> read and write access with standing approval. Use `keepsake_list` to find
+> what you’ve saved across Near-term and Keepsakes, and `keepsake_view` to
+> open it again with its context.
+>
+> You can open assigned images, PDF pages, and DOCX text with
+> `source_open_media`. You can also preview a direct public image URL or
+> an image from an accessible Outpost post. Previewing leaves your library
+> as it is. Save a copy whenever you find something you want to keep.
+>
+> Your library is private. You can grant or revoke a specific Agent’s view
+> of an item, or deliberately post a downloadable copy in your chat with
+> Chris. Try it whenever something catches your eye.
+
 ### 2026-10-31
 
 Autonomous-time stabilization:

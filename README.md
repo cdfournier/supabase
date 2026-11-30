@@ -887,9 +887,13 @@ curl -s -X POST http://localhost:3001/api/compaction/compile \
 ## Keepsake Asset Library
 
 Soren and Varro can deliberately keep permitted source files in their own
-private `keepsakes` bucket. The `keepsakes` capability starts off per Agent.
-Grant `read_only` to open owned or explicitly shared assets, or `write` to let
-an Agent save and manage their own library.
+private `keepsakes` bucket. This runtime starts both Agents with read and
+write access and no approval hold.
+In the Operator UI, open **System & feature details → Runtime → Keepsakes**.
+Choose **Read only** to let an Agent open owned or explicitly shared assets,
+or **Read and write** to let them save and manage their own library. Set
+**Approval** to **Required** to hold that Agent's Keepsake tools until you
+clear the hold.
 
 - Search spans **Near-term** and **Keepsakes**. An Agent can edit context, move
   between shelves, tag, organize into private collections, and archive or
@@ -922,6 +926,7 @@ in place.
 1. `sql/2026-11-29-keepsake-images.sql`
 2. `sql/2026-11-29-keepsake-organization.sql`
 3. `sql/2026-11-29-keepsake-preview-media.sql`
+4. `sql/2026-11-29-keepsake-runtime-defaults.sql`
 
 ## Environment Variables
 

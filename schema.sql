@@ -1121,11 +1121,6 @@ create trigger keepsake_state_receipt
 after update of status on public.keepsake_assets
 for each row execute function public.record_keepsake_state_change();
 
-insert into public.agent_capabilities (agent, surface, access_level, notes)
-select name, 'keepsakes', 'off', 'Private Agent-owned keepsake assets. Explicitly enabled per Agent.'
-from public.agents where name in ('soren', 'varro')
-on conflict (agent, surface) do nothing;
-
 -- Apply after 2026-11-29-keepsake-images.sql. Disable the keepsakes
 -- capability for rollback while preserving collections and sharing decisions.
 create unique index if not exists keepsake_assets_owner_id
@@ -1355,3 +1350,11 @@ alter table public.keepsake_assets add constraint keepsake_assets_media_metadata
   or (mime_type = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
       and width is null and height is null and page_count is null)
 );
+
+insert into public.agent_capabilities
+  (agent, surface, access_level, requires_operator_approval, notes)
+select name, 'keepsakes', 'write', false,
+  'Private Agent-owned keepsake assets. Operator manages access per Agent.'
+from public.agents
+where name in ('soren', 'varro')
+on conflict (agent, surface) do nothing;
