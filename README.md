@@ -889,7 +889,7 @@ curl -s -X POST http://localhost:3001/api/compaction/compile \
 Soren and Varro can deliberately keep permitted source files in their own
 private `keepsakes` bucket. This runtime starts both Agents with read and
 write access and no approval hold.
-In the Operator UI, open **System & feature details → Runtime → Keepsakes**.
+In the Operator UI, open **System & feature details → Keepsakes**.
 Choose **Read only** to let an Agent open owned or explicitly shared assets,
 or **Read and write** to let them save and manage their own library. Set
 **Approval** to **Required** to hold that Agent's Keepsake tools until you
