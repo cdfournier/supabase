@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import {
   cancelCurrent as cancelCurrentFreeMoment,
   forceStopCurrent as forceStopCurrentFreeMoment,
+  liveStatus as freeTimeLiveStatus,
   start as startFreeTime,
   previewPrompt as previewFreeTimePrompt,
   setActionLimit as setFreeMomentActionLimit,
@@ -12,8 +13,12 @@ import {
 
 export const runtime = "nodejs";
 
-export async function GET() {
-  return NextResponse.json(await freeTimeStatus());
+export async function GET(request: Request) {
+  const live = new URL(request.url).searchParams.get("live") === "1";
+
+  return NextResponse.json(live ? freeTimeLiveStatus() : await freeTimeStatus(), {
+    headers: { "Cache-Control": "no-store, max-age=0" }
+  });
 }
 
 export async function POST(request: Request) {
@@ -33,11 +38,11 @@ export async function POST(request: Request) {
     }
 
     if (action === "cancel_current") {
-      return NextResponse.json(await cancelCurrentFreeMoment(optionalReason(body.reason)));
+      return NextResponse.json(await cancelCurrentFreeMoment(optionalReason(body.reason), optionalRunId(body.runId)));
     }
 
     if (action === "force_stop_current") {
-      return NextResponse.json(await forceStopCurrentFreeMoment(optionalReason(body.reason)));
+      return NextResponse.json(await forceStopCurrentFreeMoment(optionalReason(body.reason), optionalRunId(body.runId)));
     }
 
     if (action === "tick") {
@@ -133,4 +138,16 @@ function optionalReason(value: unknown) {
 
   const reason = String(value).trim();
   return reason ? reason.slice(0, 500) : undefined;
+}
+
+function optionalRunId(value: unknown) {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error("A Free Moment run ID must be a nonempty string.");
+  }
+
+  return value.trim();
 }

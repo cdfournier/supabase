@@ -636,11 +636,14 @@ type ActiveFreeMomentRun = {
   status: "running" | "cancellation_requested" | "force_stopping";
   phase: "preparing" | "model" | "tool" | "wrap_up" | "finished";
   started_at: string;
-  cancellation_requested_at: string | null;
-  cancellation_mode: "graceful" | "force" | null;
-  last_activity: Record<string, unknown>;
   force_stop_available: boolean;
-  grace_deadline_at: string | null;
+  activity?: LiveToolActivity[];
+};
+
+type FreeMomentLiveStatus = {
+  active_run: ActiveFreeMomentRun | null;
+  turn_in_progress: boolean;
+  settled_run_ids: Partial<Record<AgentName, string>>;
 };
 
 type FreeTimeStatus = {
@@ -658,7 +661,6 @@ type FreeTimeStatus = {
   last_error: string | null;
   recent_events: FreeTimeEvent[];
   action_limits?: Record<AgentName, number | null>;
-  active_run?: ActiveFreeMomentRun | null;
 };
 
 type WakeAppointmentPolicy = {
@@ -966,7 +968,6 @@ type ControlPanelState = Record<ControlPanelKey, boolean>;
 
 const defaultAgent: AgentName = "soren";
 const freeTimePollMs = 30_000;
-const activeFreeTimePollMs = 5_000;
 const workPacketSignalsPollMs = 15_000;
 const liveTranscriptLimit = 120;
 const chatTurnPollMs = 1500;
@@ -1115,6 +1116,7 @@ export default function Home() {
   const [wheelsReadinessLoading, setWheelsReadinessLoading] = useState(true);
   const [wheelsReadinessError, setWheelsReadinessError] = useState("");
   const [freeTime, setFreeTime] = useState<FreeTimeStatus | null>(null);
+  const [freeMomentLiveStatus, setFreeMomentLiveStatus] = useState<FreeMomentLiveStatus | null>(null);
   const [toolEvents, setToolEvents] = useState<Record<string, ToolEvent[]>>({});
   const [liveToolActivity, setLiveToolActivity] = useState<LiveToolActivity[]>([]);
   const [activeChatTurns, setActiveChatTurns] = useState<Partial<Record<AgentName, ChatTurnResponse>>>({});
@@ -1173,6 +1175,7 @@ export default function Home() {
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const freeTimeStatusLoadedRef = useRef(false);
+  const refreshedFreeMomentRuns = useRef<FreeMomentLiveStatus["settled_run_ids"]>({});
   const workPacketSignalsStatusLoadedRef = useRef(false);
   const operatorNoteWakesStatusLoadedRef = useRef(false);
 
@@ -1223,6 +1226,8 @@ export default function Home() {
     return [...latestByActivity.values()];
   }, [liveToolActivity]);
   const activeChatTurn = activeChatTurns[selectedAgent] ?? null;
+  const activeFreeMomentRun = freeMomentLiveStatus?.active_run ?? null;
+  const roomFreeMoment = activeFreeMomentRun?.agent === selectedAgent ? activeFreeMomentRun : null;
 
   useEffect(() => {
     if (window.matchMedia("(max-width: 720px)").matches) {
@@ -2123,9 +2128,8 @@ export default function Home() {
   }, [activeSurface, housekeepingRefresh, selectedAgent]);
 
   useEffect(() => {
-    const hasActiveFreeMoment = Boolean(freeTime?.active_run);
     const shouldPoll = Boolean(
-      freeTime?.running || freeTime?.turn_in_progress || hasActiveFreeMoment || freeTimeRequestInProgress
+      freeTime?.running || freeTimeRequestInProgress
     );
 
     if (!freeTimeStatusLoadedRef.current) {
@@ -2139,18 +2143,88 @@ export default function Home() {
 
     const interval = window.setInterval(() => {
       void loadFreeTimeStatus();
-    }, hasActiveFreeMoment ? activeFreeTimePollMs : freeTimePollMs);
+    }, freeTimePollMs);
 
     return () => {
       window.clearInterval(interval);
     };
   }, [
-    freeTime?.active_run,
     freeTime?.running,
-    freeTime?.turn_in_progress,
     freeTimeRequestInProgress,
     loadFreeTimeStatus
   ]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let timeout: number | undefined;
+    let refreshing = false;
+
+    async function refreshFreeMomentActivity() {
+      if (document.hidden || refreshing || controller.signal.aborted) {
+        return;
+      }
+
+      window.clearTimeout(timeout);
+      refreshing = true;
+      try {
+        const options = { cache: "no-store" as const, signal: controller.signal };
+        const response = await fetch("/api/free-time?live=1", options);
+        if (!response.ok) {
+          return;
+        }
+        const live = await readJsonResponse<FreeMomentLiveStatus>(response);
+        if (controller.signal.aborted) {
+          return;
+        }
+        setFreeMomentLiveStatus(live);
+
+        const settledAgents = (Object.keys(live.settled_run_ids) as AgentName[]).filter(
+          (agent) => live.settled_run_ids[agent] !== refreshedFreeMomentRuns.current[agent]
+        );
+        if (!loading && settledAgents.length) {
+          const historyResponse = await fetch("/api/agents", options);
+          if (!historyResponse.ok) {
+            return;
+          }
+          const history = await readJsonResponse<AgentsResponse>(historyResponse);
+          if (controller.signal.aborted) {
+            return;
+          }
+
+          setTranscripts((current) => {
+            const next = { ...current };
+            for (const agent of settledAgents) {
+              next[agent] = mergeLiveMessages(current[agent] ?? [], history.transcripts?.[agent] ?? []);
+            }
+            return next;
+          });
+          setToolEvents((current) => {
+            const next = { ...current };
+            for (const agent of settledAgents) {
+              next[agent] = mergeLiveToolEvents(current[agent] ?? [], history.tool_events?.[agent] ?? []);
+            }
+            return next;
+          });
+          refreshedFreeMomentRuns.current = live.settled_run_ids;
+        }
+      } catch {
+        // Retry on the next poll, including any transcript refresh that failed.
+      } finally {
+        refreshing = false;
+        if (!controller.signal.aborted) {
+          timeout = window.setTimeout(refreshFreeMomentActivity, chatTurnPollMs);
+        }
+      }
+    }
+
+    void refreshFreeMomentActivity();
+    document.addEventListener("visibilitychange", refreshFreeMomentActivity);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timeout);
+      document.removeEventListener("visibilitychange", refreshFreeMomentActivity);
+    };
+  }, [loading]);
 
   useEffect(() => {
     const shouldPoll = Boolean(
@@ -2437,7 +2511,7 @@ export default function Home() {
     }
   }
 
-  async function runFreeTimeAction(action: "start" | "stop" | "tick" | "cancel_current" | "force_stop_current") {
+  async function runFreeTimeAction(action: "start" | "stop" | "tick") {
     if (freeTimeRequestInProgress) {
       return;
     }
@@ -3051,7 +3125,7 @@ export default function Home() {
     const trimmed = message.trim();
     const hasAttachments = pendingAttachments.length > 0;
 
-    if ((!trimmed && !hasAttachments) || sending) {
+    if ((!trimmed && !hasAttachments) || sending || roomFreeMoment) {
       return;
     }
 
@@ -3104,14 +3178,11 @@ export default function Home() {
 
       setTranscripts((current) => ({
         ...current,
-        [selectedAgent]: trimLiveMessages([
-          ...(current[selectedAgent] ?? []),
-          ...(settledTurn.data.messages ?? [])
-        ])
+        [selectedAgent]: mergeLiveMessages(current[selectedAgent] ?? [], settledTurn.data.messages ?? [])
       }));
       setToolEvents((current) => ({
         ...current,
-        [selectedAgent]: [...(current[selectedAgent] ?? []), ...(settledTurn.data.tool_events ?? [])]
+        [selectedAgent]: mergeLiveToolEvents(current[selectedAgent] ?? [], settledTurn.data.tool_events ?? [])
       }));
     } catch (sendError) {
       if (!acceptedTurn) {
@@ -3773,6 +3844,7 @@ export default function Home() {
               {agents.map((agent) => (
                 <option key={agent.name} value={`chat:${agent.name}`}>
                   {agent.display_name ?? agent.name}
+                  {activeFreeMomentRun?.agent === agent.name ? " · Free Moment" : ""}
                 </option>
               ))}
             </optgroup>
@@ -3853,7 +3925,7 @@ export default function Home() {
               >
                 <strong>{agent.display_name ?? agent.name}</strong>
                 <br />
-                <span>{agent.status ?? "active"}</span>
+                <span>{activeFreeMomentRun?.agent === agent.name ? "Free Moment in progress" : agent.status ?? "active"}</span>
               </button>
             ))}
           </div>
@@ -3906,6 +3978,7 @@ export default function Home() {
           onToggle={() => toggleControlPanel("freeMoments")}
           requestInProgress={freeTimeRequestInProgress}
           status={freeTime}
+          turnInProgress={freeMomentLiveStatus?.turn_in_progress ?? freeTime?.turn_in_progress ?? false}
         />
 
         <SessionPanel
@@ -4166,7 +4239,7 @@ export default function Home() {
               </button>
               <button
                 className="send"
-                disabled={loading || sending || (!message.trim() && pendingAttachments.length === 0)}
+                disabled={loading || sending || Boolean(roomFreeMoment) || (!message.trim() && pendingAttachments.length === 0)}
                 type="submit"
               >
                 {sending ? "Working" : "Send"}
@@ -4178,13 +4251,16 @@ export default function Home() {
             requestInProgress={chatTurnActionInProgress}
             turn={activeChatTurn}
           />
+          {roomFreeMoment ? (
+            <FreeMomentActivityAudit key={roomFreeMoment.id} run={roomFreeMoment} />
+          ) : null}
           {housekeeping?.agent === selectedAgent ? (
             <HousekeepingActivityAudit
               key={housekeeping.activity.transition?.id ?? selectedAgent}
               activity={housekeeping.activity}
               agent={selectedAgent}
               onChange={() => setHousekeepingRefresh((revision) => revision + 1)}
-              roomBusy={Boolean(activeChatTurn || freeTime?.active_run?.agent === selectedAgent)}
+              roomBusy={Boolean(activeChatTurn || roomFreeMoment)}
             />
           ) : null}
           {sending ? (
@@ -4198,38 +4274,7 @@ export default function Home() {
                 </span>
               </summary>
               {currentLiveToolActivity.length ? (
-                <ol aria-label="Live work trace">
-                  {currentLiveToolActivity.map((activity) => (
-                    <li
-                      className={`${activity.kind === "narration" ? "narration" : ""} ${activity.ok === false ? "error" : ""}`}
-                      key={activity.id}
-                    >
-                      {activity.kind === "narration" ? (
-                        <p>{activity.label}</p>
-                      ) : (
-                        <>
-                          <div className="tool-call-meta">
-                            <strong>{activity.label}</strong>
-                            <span>
-                              {activity.status === "working"
-                                ? "Working"
-                                : activity.ok === false
-                                  ? "Needs attention"
-                                  : "Completed"}
-                            </span>
-                          </div>
-                          {activity.detail ? <p>{activity.detail}</p> : null}
-                          {activity.status === "completed" && activity.result_preview ? (
-                            <details className="live-tool-detail">
-                              <summary>View result</summary>
-                              <p>{activity.result_preview}</p>
-                            </details>
-                          ) : null}
-                        </>
-                      )}
-                    </li>
-                  ))}
-                </ol>
+                <LiveWorkTrace activity={currentLiveToolActivity} />
               ) : (
                 <p>Agent is preparing the next response.</p>
               )}
@@ -4348,7 +4393,7 @@ export default function Home() {
                   <span>
                     {chatMessage.role === "assistant"
                       ? activeAgent?.display_name ?? selectedAgent
-                      : "Chris"}
+                      : chatMessage.source === "free_time" ? "Free Moment" : "Chris"}
                   </span>
                   {chatMessage.created_at ? (
                     <time dateTime={chatMessage.created_at}>{formatMessageTime(chatMessage.created_at)}</time>
@@ -4499,62 +4544,84 @@ function formatBudgetStatus(
   return `within advisory limit${percentage}`;
 }
 
-function FreeMomentActivityAudit({
-  onAction,
-  requestInProgress,
-  status
-}: {
-  onAction: (action: "cancel_current" | "force_stop_current") => void;
-  requestInProgress: boolean;
-  status: FreeTimeStatus | null;
-}) {
+function LiveWorkTrace({ activity }: { activity: LiveToolActivity[] }) {
+  return (
+    <ol aria-label="Live work trace">
+      {activity.map((item) => (
+        <li
+          className={`${item.kind === "narration" ? "narration" : ""} ${item.ok === false ? "error" : ""}`}
+          key={item.id}
+        >
+          {item.kind === "narration" ? (
+            <p>{item.label}</p>
+          ) : (
+            <>
+              <div className="tool-call-meta">
+                <strong>{item.label}</strong>
+                <span>
+                  {item.status === "working" ? "Working" : item.ok === false ? "Needs attention" : "Completed"}
+                </span>
+              </div>
+              {item.detail ? <p>{item.detail}</p> : null}
+              {item.status === "completed" && item.result_preview ? (
+                <details className="live-tool-detail">
+                  <summary>View result</summary>
+                  <p>{item.result_preview}</p>
+                </details>
+              ) : null}
+            </>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function FreeMomentActivityAudit({ run }: { run: ActiveFreeMomentRun }) {
   const [confirmingStop, setConfirmingStop] = useState(false);
-  const activeRun = status?.active_run;
+  const [requestInProgress, setRequestInProgress] = useState(false);
+  const [error, setError] = useState("");
+  const agentName = agentLabel(run.agent);
+  const elapsed = formatElapsedDuration(run.started_at);
+  const cancellationPending = run.status === "cancellation_requested";
+  const forceStopping = run.status === "force_stopping";
+  const statusLabel = forceStopping ? "Force stopping"
+    : cancellationPending ? "Stopping after current activity"
+      : run.phase === "wrap_up" ? "Writing a closing note"
+        : run.phase === "preparing" ? "Preparing"
+          : "In progress";
 
-  if (!activeRun) {
-    return null;
+  async function stopRun(action: "cancel_current" | "force_stop_current") {
+    setRequestInProgress(true);
+    setError("");
+    try {
+      const response = await fetch("/api/free-time", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action, runId: run.id })
+      });
+      if (!response.ok) {
+        const result = await readJsonResponse<{ error?: string }>(response);
+        throw new Error(result.error || "Could not stop this Free Moment.");
+      }
+    } catch (stopError) {
+      setError(stopError instanceof Error ? stopError.message : "Could not stop this Free Moment.");
+    } finally {
+      setRequestInProgress(false);
+    }
   }
-
-  const agentName = activeRun.agent[0].toUpperCase() + activeRun.agent.slice(1);
-  const elapsed = formatElapsedDuration(activeRun.started_at);
-  const activity = activeRun.last_activity;
-  const activityLabel = typeof activity.label === "string"
-    ? activity.label
-    : typeof activity.message === "string"
-      ? activity.message
-      : "Working";
-  const activityDetail = typeof activity.detail === "string" ? activity.detail : null;
-  const cancellationPending = activeRun.status === "cancellation_requested";
-  const forceStopping = activeRun.status === "force_stopping";
 
   return (
     <>
-      <details className="tool-audit free-moment-audit" open>
+      <details className="live-tool-activity free-moment-audit" open>
         <summary>
-          <span>Live Free Moment</span>
-          <span>{`${agentName}'s Free Moment active · ${elapsed}`}</span>
+          <span>Free Moment</span>
+          <span>{elapsed}</span>
         </summary>
-        <div aria-live="polite" className="free-moment-audit-body">
-          <div className="tool-call-meta">
-            <strong>{activityLabel}</strong>
-            <span>
-              {forceStopping
-                ? "Force stopping"
-                : cancellationPending
-                  ? "Stopping after current activity"
-                  : activeRun.phase === "wrap_up"
-                    ? "Closing note"
-                    : activeRun.phase === "tool"
-                      ? "Working"
-                      : "Active"}
-            </span>
-          </div>
-          {activityDetail ? <p>{activityDetail}</p> : null}
-          {forceStopping ? (
-            <p>The runtime has aborted its current request. The receipt will say exactly where it stopped.</p>
-          ) : cancellationPending ? (
-            <p>Stopping after current activity…</p>
-          ) : (
+        <div className="free-moment-audit-body">
+          <p role="status">{`${agentName} · ${statusLabel}`}</p>
+          {run.activity?.length ? <LiveWorkTrace activity={run.activity} /> : null}
+          {!forceStopping && !cancellationPending ? (
             <button
               className="quiet-action free-moment-stop"
               disabled={requestInProgress}
@@ -4563,17 +4630,18 @@ function FreeMomentActivityAudit({
             >
               Stop
             </button>
-          )}
-          {cancellationPending && activeRun.force_stop_available ? (
+          ) : null}
+          {cancellationPending && run.force_stop_available ? (
             <button
               className="danger-action free-moment-force-stop"
               disabled={requestInProgress}
-              onClick={() => onAction("force_stop_current")}
+              onClick={() => void stopRun("force_stop_current")}
               type="button"
             >
               Force stop
             </button>
           ) : null}
+          {error ? <p className="error" role="alert">{error}</p> : null}
         </div>
       </details>
 
@@ -4605,7 +4673,7 @@ function FreeMomentActivityAudit({
                 disabled={requestInProgress}
                 onClick={() => {
                   setConfirmingStop(false);
-                  onAction("cancel_current");
+                  void stopRun("cancel_current");
                 }}
                 type="button"
               >
@@ -6649,19 +6717,19 @@ function FreeTimePanel({
   onToggle,
   requestInProgress,
   selectedAgent,
-  status
+  status,
+  turnInProgress
 }: {
   error: string;
   expanded: boolean;
   loading: boolean;
-  onAction: (
-    action: "start" | "stop" | "tick" | "cancel_current" | "force_stop_current"
-  ) => void;
+  onAction: (action: "start" | "stop" | "tick") => void;
   onActionLimit: (agent: AgentName, actionLimit: number | null) => Promise<boolean>;
   onToggle: () => void;
   requestInProgress: boolean;
   selectedAgent: AgentName;
   status: FreeTimeStatus | null;
+  turnInProgress: boolean;
 }) {
   const disabled = loading || requestInProgress;
   const recentEvents = status?.recent_events ?? [];
@@ -6699,7 +6767,7 @@ function FreeTimePanel({
             </div>
             <div>
               <dt>Turn</dt>
-              <dd>{status.turn_in_progress ? "in progress" : "idle"}</dd>
+              <dd>{turnInProgress ? "in progress" : "idle"}</dd>
             </div>
             <div>
               <dt>Mode</dt>
@@ -6750,19 +6818,13 @@ function FreeTimePanel({
             </button>
             <button
               className="quiet-action"
-              disabled={disabled || status.turn_in_progress}
+              disabled={disabled || turnInProgress}
               onClick={() => onAction("tick")}
               type="button"
             >
               Wake {selectedAgent} Now
             </button>
           </div>
-
-          <FreeMomentActivityAudit
-            requestInProgress={requestInProgress}
-            status={status}
-            onAction={onAction}
-          />
 
           <FreeMomentActionBudgets
             disabled={disabled}
@@ -8545,8 +8607,16 @@ function RuntimeHealthPanel({
   );
 }
 
-function trimLiveMessages(messages: ChatMessage[]) {
-  return messages.slice(-liveTranscriptLimit);
+function mergeLiveMessages(current: ChatMessage[], incoming: ChatMessage[]) {
+  const byPosition = new Map([...current, ...incoming].map((message) => [message.position, message]));
+  return Array.from(byPosition.values())
+    .sort((left, right) => left.position - right.position)
+    .slice(-liveTranscriptLimit);
+}
+
+function mergeLiveToolEvents(current: ToolEvent[], incoming: ToolEvent[]) {
+  const incomingTurns = new Set(incoming.map((event) => event.turn_id));
+  return [...current.filter((event) => !incomingTurns.has(event.turn_id)), ...incoming];
 }
 
 function conversationLabel(agent: AgentName) {
