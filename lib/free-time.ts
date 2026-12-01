@@ -74,6 +74,7 @@ type ActiveFreeMomentRun = {
   cancellation: FreeMomentCancelController;
   phase: FreeMomentRunPhase;
   lastActivity: Record<string, unknown>;
+  activity: Map<string, RuntimeToolActivity>;
 };
 
 type FreeMomentRunOutcome = "completed" | "bounded" | "cancelled" | "forced_stop" | "skipped" | "failed";
@@ -117,6 +118,7 @@ type FreeTimeState = {
   timer: ReturnType<typeof setTimeout> | null;
   recentEvents: FreeTimeEvent[];
   activeRun: ActiveFreeMomentRun | null;
+  settledRunIds: Partial<Record<AgentName, string>>;
   receiptsReconciled: boolean;
 };
 
@@ -133,6 +135,7 @@ const state: FreeTimeState = {
   timer: null,
   recentEvents: [],
   activeRun: null,
+  settledRunIds: {},
   receiptsReconciled: false
 };
 
@@ -150,6 +153,14 @@ export function status() {
     last_error: state.lastError,
     recent_events: [...state.recentEvents],
     active_run: activeRunStatus()
+  };
+}
+
+export function liveStatus() {
+  return {
+    active_run: activeRunStatus(true),
+    turn_in_progress: state.turnInProgress,
+    settled_run_ids: { ...state.settledRunIds }
   };
 }
 
@@ -211,8 +222,12 @@ export async function setActionLimit(agent: AgentName, limit: number | null) {
 }
 
 /** Request a bounded, graceful end without changing the future schedule. */
-export async function cancelCurrent(reason?: string) {
+export async function cancelCurrent(reason?: string, runId?: string) {
   const activeRun = state.activeRun;
+
+  if (runId && activeRun?.receipt.id !== runId) {
+    return status();
+  }
 
   if (!activeRun) {
     throw new Error("There is no active Free Moment to stop.");
@@ -245,8 +260,12 @@ export async function cancelCurrent(reason?: string) {
  * Last-resort interruption for an active Free Moment. This cannot undo a
  * previously dispatched external tool call, so the receipt records that fact.
  */
-export async function forceStopCurrent(reason?: string) {
+export async function forceStopCurrent(reason?: string, runId?: string) {
   const activeRun = state.activeRun;
+
+  if (runId && activeRun?.receipt.id !== runId) {
+    return status();
+  }
 
   if (!activeRun) {
     throw new Error("There is no active Free Moment to force-stop.");
@@ -485,7 +504,8 @@ async function runAgentTurn(agent: AgentName): Promise<FreeMomentRunOutcome> {
     receipt,
     cancellation: new FreeMomentCancelController(),
     phase: "preparing",
-    lastActivity: { phase: "preparing", message: "Preparing Free Moment context." }
+    lastActivity: { phase: "preparing", message: "Preparing Free Moment context." },
+    activity: new Map()
   };
   state.activeRun = activeRun;
   let outcome: FreeMomentRunOutcome = "failed";
@@ -586,6 +606,7 @@ async function runAgentTurn(agent: AgentName): Promise<FreeMomentRunOutcome> {
     }
   } finally {
     activeRun.cancellation.clear();
+    state.settledRunIds[agent] = activeRun.receipt.id;
     if (state.activeRun?.receipt.id === activeRun.receipt.id) {
       state.activeRun = null;
     }
@@ -825,7 +846,7 @@ function clearScheduledTurn() {
   state.nextTurnAt = null;
 }
 
-function activeRunStatus() {
+function activeRunStatus(includeActivity = false) {
   const activeRun = state.activeRun;
 
   if (!activeRun) {
@@ -845,6 +866,7 @@ function activeRunStatus() {
     cancellation_requested_at: activeRun.cancellation.cancellationRequestedAt,
     cancellation_mode: activeRun.cancellation.cancellationMode,
     last_activity: activeRun.lastActivity,
+    ...(includeActivity ? { activity: Array.from(activeRun.activity.values()) } : {}),
     force_stop_available: activeRun.cancellation.forceStopAvailable,
     grace_deadline_at: activeRun.cancellation.cancellationRequestedAt && !activeRun.cancellation.forceStopRequested
       ? new Date(Date.parse(activeRun.cancellation.cancellationRequestedAt) + freeMomentCancelGraceMs()).toISOString()
@@ -853,6 +875,14 @@ function activeRunStatus() {
 }
 
 function recordRunToolActivity(activeRun: ActiveFreeMomentRun, activity: RuntimeToolActivity) {
+  activeRun.activity.set(activity.id, activity);
+  if (activeRun.activity.size > 20) {
+    const oldest = activeRun.activity.keys().next();
+    if (!oldest.done) {
+      activeRun.activity.delete(oldest.value);
+    }
+  }
+
   const phase: FreeMomentRunPhase = activity.kind === "tool" ? "tool" : activeRun.phase;
   const summary = {
     phase,

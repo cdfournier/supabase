@@ -133,11 +133,12 @@ The `ANTHROPIC_MAX_TOKENS` value is the live reply output cap. If Anthropic stop
 
 ## Free Moment Stop And Receipts
 
-An active Free Moment now appears in the chat surface's expanded **Tool activity**
-area rather than in the cadence controls. The normal **Stop** flow asks for
-confirmation, lets the already-dispatched activity finish, prevents further
-tools, and asks the agent for one short closing note. It does not turn future
-Free Moments off.
+An active Free Moment appears beside the composer in the agent's chat, with the
+same live tool activity as a chat turn. The transcript refreshes after the run
+settles, including when it finishes between activity checks. The normal **Stop**
+flow asks for confirmation, lets the already-dispatched activity finish,
+prevents further tools, and asks the agent for one short closing note. It does
+not turn future Free Moments off.
 
 If a requested stop has not settled after `FREE_TIME_CANCEL_GRACE_SECONDS`
 (60 seconds by default), the audit panel reveals **Force stop**. Force stop
