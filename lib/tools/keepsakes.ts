@@ -3,19 +3,22 @@ import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentName } from "@/lib/agent-context";
 import { detectDeliveryCandidate } from "@/lib/anthropic-attachments";
-import { fetchKeepsakeImage } from "@/lib/tools/keepsake-image-fetch";
 import { inspectKeepsakeMedia, MAX_KEEPSAKE_BYTES, previewKeepsakeMedia, type KeepsakeMedia } from "@/lib/tools/keepsake-media";
 import { getOutpostEmbeddedImage } from "@/lib/tools/outpost";
 import { assertToolAllowed } from "@/lib/capability-profile";
 import { keepsakeChatCopiesFromContent, type KeepsakeChatCopy } from "@/lib/source-materials-shared";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { MAX_TIMED_MEDIA_BYTES } from "@/lib/tools/media-decoder";
+import { MAX_LRC_BYTES } from "@/lib/tools/media-transcript-cues";
 import { musicFormat, previewMusic, type MusicFormat } from "@/lib/tools/music-preview";
+import { fetchPublicMedia } from "@/lib/tools/public-media-fetch";
 import { getPermittedSourceMaterial } from "@/lib/tools/source-materials";
 import type { ToolExecutionContext, ToolResultContentBlock } from "@/lib/tools/types";
 import { isMp4Source, previewVideoFrames } from "@/lib/tools/video-preview";
 
 const BUCKET = "keepsakes";
+const PUBLIC_IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/tiff"];
+type TimedMediaFormat = "mp4" | MusicFormat;
 const ASSET_FIELDS = [
   "id", "owner_principal_id", "creator_principal_id", "storage_path", "original_filename",
   "mime_type", "size_bytes", "width", "height", "page_count", "content_sha256", "source_material_id", "source_key",
@@ -77,16 +80,46 @@ export async function saveKeepsakeMedia(agent: AgentName, input: unknown) {
 
 export async function openSourceMedia(agent: AgentName, input: unknown) {
   const args = objectInput(input);
-  const source = await loadAuthorizedSource(agent, args, true);
+  const source = await loadAuthorizedSource(agent, args, "preview");
   const context = { source_material_id: source.sourceId, source: source.provenance };
-  if (source.timedMedia === "mp4") {
-    return previewVideoFrames(source.bytes, context, args);
-  }
   if (source.timedMedia) {
-    return previewMusic(source.bytes, source.timedMedia, context, args);
+    return previewTimedMedia(agent, source.bytes, source.timedMedia, context, args);
+  }
+  if (args.lyrics_source_material_id !== undefined) {
+    throw new Error("A timed lyrics file can be paired with an MP3 or WAV preview.");
   }
   const media = await inspectKeepsakeMedia(source.bytes, source.mime, source.originalFilename ?? "");
   return previewKeepsakeMedia(media, { ...context, mime: media.mime }, args);
+}
+
+export async function openWebMedia(agent: AgentName, input: unknown) {
+  const args = objectInput(input);
+  const source = await fetchPublicMedia(args.url, {
+    kind: "media file", accept: "audio/*,video/mp4,application/octet-stream", maxBytes: MAX_TIMED_MEDIA_BYTES,
+    supports: (mime, url) => Boolean(timedMediaFormat(mime, url.pathname))
+  });
+  const format = timedMediaFormat(source.mime, new URL(source.url).pathname);
+  if (!format) throw new Error("Use a direct HTTPS link to an MP3, WAV, or MP4 file.");
+  const context = { source: { kind: "media_url", url: source.url, original_sha256: sha256(source.bytes) } };
+  return previewTimedMedia(agent, source.bytes, format, context, args);
+}
+
+async function previewTimedMedia(
+  agent: AgentName, bytes: Buffer, format: TimedMediaFormat, context: Record<string, unknown>, args: Record<string, unknown>
+) {
+  const lyricsId = args.lyrics_source_material_id;
+  if (format === "mp4") {
+    if (lyricsId !== undefined) throw new Error("A timed lyrics file can be paired with an MP3 or WAV preview.");
+    return previewVideoFrames(bytes, context, args);
+  }
+  const lyrics = lyricsId === undefined ? undefined : await loadAuthorizedSource(
+    agent, { source_material_id: uuid(lyricsId, "lyrics_source_material_id") }, "lyrics"
+  );
+  return previewMusic(bytes, format, context, args, lyrics);
+}
+
+function timedMediaFormat(mime: string, filename: string): TimedMediaFormat | null {
+  return isMp4Source(mime, filename) ? "mp4" : musicFormat(mime, filename);
 }
 
 export async function previewExternalKeepsakeImage(agent: AgentName, input: unknown) {
@@ -120,7 +153,9 @@ async function loadSourceMedia(agent: AgentName, args: Record<string, unknown>):
   };
 }
 
-async function loadAuthorizedSource(agent: AgentName, args: Record<string, unknown>, allowTimedPreview = false) {
+async function loadAuthorizedSource(
+  agent: AgentName, args: Record<string, unknown>, use: "keepsake" | "preview" | "lyrics" = "keepsake"
+) {
   const sourceId = uuid(args.source_material_id, "source_material_id");
   const db = getSupabaseAdmin();
   await assertToolAllowed(db, agent, "source_get_material");
@@ -128,10 +163,11 @@ async function loadAuthorizedSource(agent: AgentName, args: Record<string, unkno
   const mime = material.mime_type ?? "";
   const originalFilename = sourceText(material.original_filename ?? material.title, 240);
   const filename = originalFilename ?? "";
-  const timedMedia: "mp4" | MusicFormat | null = allowTimedPreview
-    ? (isMp4Source(mime, filename) ? "mp4" : musicFormat(mime, filename))
-    : null;
-  const maxBytes = timedMedia ? MAX_TIMED_MEDIA_BYTES : MAX_KEEPSAKE_BYTES;
+  const timedMedia = use === "preview" ? timedMediaFormat(mime, filename) : null;
+  if (use === "lyrics" && !/\.lrc$/i.test(filename)) {
+    throw new Error("Choose a .lrc file for timed lyrics.");
+  }
+  const maxBytes = timedMedia ? MAX_TIMED_MEDIA_BYTES : use === "lyrics" ? MAX_LRC_BYTES : MAX_KEEPSAKE_BYTES;
   if (typeof material.size_bytes === "number" && material.size_bytes > maxBytes) {
     throw new Error(privateFileSizeLimit(maxBytes));
   }
@@ -179,7 +215,10 @@ async function loadExternalImage(agent: AgentName, args: Record<string, unknown>
     post = await getOutpostEmbeddedImage(agent, uuid(args.post_id, "post_id"), index);
     sourceUrl = post.url;
   }
-  const fetched = await fetchKeepsakeImage(sourceUrl);
+  const fetched = await fetchPublicMedia(sourceUrl, {
+    kind: "image", accept: PUBLIC_IMAGE_TYPES.join(","), maxBytes: MAX_KEEPSAKE_BYTES,
+    supports: (mime) => PUBLIC_IMAGE_TYPES.includes(mime)
+  });
   if (detectDeliveryCandidate(fetched.bytes)?.kind === "pdf") {
     throw new Error("This URL returned a document rather than an image.");
   }
@@ -691,6 +730,7 @@ async function readPrivateFile(db: Database, bucket: string, path: string, maxBy
 }
 
 function privateFileSizeLimit(maxBytes: number) {
+  if (maxBytes === MAX_LRC_BYTES) return "Timed lyrics can be at most 64 KiB.";
   return maxBytes === MAX_TIMED_MEDIA_BYTES
     ? "Audio and video source files can be at most 10 MiB."
     : "Keepsake files can be at most 4 MiB.";
