@@ -13,7 +13,8 @@ export async function GET(_request: Request, context: { params: Promise<{ copyId
     const extensions: Record<string, string> = {
       "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif",
       "application/pdf": "pdf",
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx"
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+      "text/markdown": "md", "text/plain": "txt", "text/csv": "csv", "application/json": "json"
     };
     const extension = extensions[copy.mime] ?? "bin";
     const filename = encodeURIComponent(`${copy.title}.${extension}`).replace(/[!'()*]/g, (character) =>

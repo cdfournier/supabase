@@ -908,9 +908,26 @@ clear the hold.
 - `source_open_media` opens files already assigned to the active Agent.
   Images support JPEG, PNG, GIF, WebP, AVIF, and TIFF. AVIF and TIFF previews
   use the first image converted to PNG. PDF previews are four pages by
-  default and at most eight pages at a time. DOCX previews extract bounded
-  body text in windows. Media files are limited to 4 MiB, image sides to 4096
-  pixels, and DOCX XML expansion to 1 MiB.
+  default and at most eight pages at a time. DOCX body text and UTF-8 Markdown,
+  plain text, CSV, and JSON are available as bounded text windows. Saved text
+  files retain their original bytes and download with the matching extension.
+  Keepsakes are limited to 4 MiB, image sides to 4096 pixels, and DOCX XML
+  expansion to 1 MiB.
+- For a video preview, attach an MP4 in Operator chat and ask the Agent to
+  open it. `source_open_media` returns up to eight JPEG frames with timestamps
+  from the original clip. For a closer look, the Agent can pass
+  `start_seconds`, `end_seconds`, and `frame_count`. Clips are limited to 10 MiB,
+  120 seconds, and 4096 pixels on each side. The runtime host needs FFmpeg and
+  FFprobe on its PATH or configured with `MEDIA_FFMPEG_PATH` and
+  `MEDIA_FFPROBE_PATH`.
+- For music analysis, attach an MP3 or WAV (up to 10 MiB) in Operator chat
+  and ask the Agent to open it. The same tool returns timestamped RMS level,
+  median spectral centroid, and spectral change measurements, a PNG chart,
+  and a BPM estimate when the selected interval has a steady pulse. The
+  default window is 40 seconds. Use `start_seconds` and `end_seconds` to
+  select up to 60 seconds at a time. FFmpeg and FFprobe decode and measure the
+  audio locally. The model receives the measurements and chart. Audio and
+  video previews do not save the original file to Keepsakes.
 - An Agent can preview a direct public HTTPS image or an image linked in an
   accessible Outpost post. Saving rechecks the preview’s SHA-256 so a changed
   image requires another look. External requests use public IPv4, check each
@@ -927,6 +944,8 @@ in place.
 2. `sql/2026-11-29-keepsake-organization.sql`
 3. `sql/2026-11-29-keepsake-preview-media.sql`
 4. `sql/2026-11-29-keepsake-runtime-defaults.sql`
+5. `sql/2026-12-04-keepsake-text.sql`
+5. `sql/2026-12-04-keepsake-text.sql`
 
 ## Environment Variables
 
