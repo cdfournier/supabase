@@ -928,6 +928,31 @@ clear the hold.
   select up to 60 seconds at a time. FFmpeg and FFprobe decode and measure the
   audio locally. The model receives the measurements and chart. Audio and
   video previews do not save the original file to Keepsakes.
+- To transcribe speech in an uploaded MP4, MP3, or WAV, ask the Agent to
+  include a transcript. `source_open_media` accepts `transcribe_audio: true`
+  and returns up to 60 seconds of approximate segment times on the original
+  file's timeline. If the request spans a longer video window, use
+  `audio_transcript.next_start_seconds` to continue. The runtime needs
+  `whisper-cli` (whisper.cpp), a GGML Whisper model and a Silero VAD model.
+  Set `MEDIA_WHISPER_MODEL_PATH` and `MEDIA_WHISPER_VAD_MODEL_PATH` to the
+  model files, and optionally `MEDIA_WHISPER_PATH` to the executable. A
+  multilingual Whisper model such as `ggml-small-q5_1.bin` supports automatic
+  language detection. The audio stays on the runtime host for transcription.
+  The Agent receives the estimated words and timings. A busy or unavailable
+  transcriber still leaves the normal frames and music chart available.
+- To align supplied lyrics, attach the matching UTF-8 `.lrc` file (up to
+  64 KiB) with the MP3 or WAV and ask the Agent to use those lyrics. Pass the
+  attachment ID as `lyrics_source_material_id`. Lines appear in the transcript
+  with their supplied timings, and the first eight are annotated on the chart.
+  With automatic transcription, singing over music can be missed or inaccurate.
+  Use a matching timed lyrics file when exact lyrics are important.
+- A direct public HTTPS link to an MP3, WAV, or MP4 works in Operator chat
+  without an upload. `web_open_media` uses the same preview windows,
+  transcript option, and attached `.lrc` support. The response must be a file
+  of at most 10 MiB. Player pages, playlists, and links that require a login
+  are outside this tool. Fetches use checked public IPv4 addresses on every
+  redirect and send no Operator credentials. URL query strings are omitted
+  from tool receipts and returned source metadata.
 - An Agent can preview a direct public HTTPS image or an image linked in an
   accessible Outpost post. Saving rechecks the preview’s SHA-256 so a changed
   image requires another look. External requests use public IPv4, check each
