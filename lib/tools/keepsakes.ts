@@ -9,8 +9,11 @@ import { getOutpostEmbeddedImage } from "@/lib/tools/outpost";
 import { assertToolAllowed } from "@/lib/capability-profile";
 import { keepsakeChatCopiesFromContent, type KeepsakeChatCopy } from "@/lib/source-materials-shared";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { MAX_TIMED_MEDIA_BYTES } from "@/lib/tools/media-decoder";
+import { musicFormat, previewMusic, type MusicFormat } from "@/lib/tools/music-preview";
 import { getPermittedSourceMaterial } from "@/lib/tools/source-materials";
 import type { ToolExecutionContext, ToolResultContentBlock } from "@/lib/tools/types";
+import { isMp4Source, previewVideoFrames } from "@/lib/tools/video-preview";
 
 const BUCKET = "keepsakes";
 const ASSET_FIELDS = [
@@ -62,7 +65,7 @@ export async function saveKeepsakeImage(agent: AgentName, input: unknown) {
   const args = objectInput(input);
   const source = await loadSourceMedia(agent, args);
   if (source.media.width === null) {
-    throw new Error("Choose a source image, or use keepsake_save_media for a document.");
+    throw new Error("Choose a source image, or use keepsake_save_media for a document or text file.");
   }
   return saveKeepsake(agent, args, source);
 }
@@ -74,10 +77,16 @@ export async function saveKeepsakeMedia(agent: AgentName, input: unknown) {
 
 export async function openSourceMedia(agent: AgentName, input: unknown) {
   const args = objectInput(input);
-  const source = await loadSourceMedia(agent, args);
-  return previewKeepsakeMedia(source.media, {
-    source_material_id: source.sourceId, source: source.provenance, mime: source.media.mime
-  }, args);
+  const source = await loadAuthorizedSource(agent, args, true);
+  const context = { source_material_id: source.sourceId, source: source.provenance };
+  if (source.timedMedia === "mp4") {
+    return previewVideoFrames(source.bytes, context, args);
+  }
+  if (source.timedMedia) {
+    return previewMusic(source.bytes, source.timedMedia, context, args);
+  }
+  const media = await inspectKeepsakeMedia(source.bytes, source.mime, source.originalFilename ?? "");
+  return previewKeepsakeMedia(media, { ...context, mime: media.mime }, args);
 }
 
 export async function previewExternalKeepsakeImage(agent: AgentName, input: unknown) {
@@ -104,21 +113,37 @@ export async function saveExternalKeepsakeImage(agent: AgentName, input: unknown
 }
 
 async function loadSourceMedia(agent: AgentName, args: Record<string, unknown>): Promise<MediaSource> {
+  const { bytes, mime, sourceId, sourceKey, originalFilename, provenance } = await loadAuthorizedSource(agent, args);
+  return {
+    sourceId, sourceKey, originalFilename, provenance,
+    media: await inspectKeepsakeMedia(bytes, mime, originalFilename ?? "")
+  };
+}
+
+async function loadAuthorizedSource(agent: AgentName, args: Record<string, unknown>, allowTimedPreview = false) {
   const sourceId = uuid(args.source_material_id, "source_material_id");
   const db = getSupabaseAdmin();
   await assertToolAllowed(db, agent, "source_get_material");
   const { material } = await getPermittedSourceMaterial(agent, sourceId);
-  if (typeof material.size_bytes === "number" && material.size_bytes > MAX_KEEPSAKE_BYTES) {
-    throw new Error("Keepsake source files can be at most 4 MiB.");
+  const mime = material.mime_type ?? "";
+  const originalFilename = sourceText(material.original_filename ?? material.title, 240);
+  const filename = originalFilename ?? "";
+  const timedMedia: "mp4" | MusicFormat | null = allowTimedPreview
+    ? (isMp4Source(mime, filename) ? "mp4" : musicFormat(mime, filename))
+    : null;
+  const maxBytes = timedMedia ? MAX_TIMED_MEDIA_BYTES : MAX_KEEPSAKE_BYTES;
+  if (typeof material.size_bytes === "number" && material.size_bytes > maxBytes) {
+    throw new Error(privateFileSizeLimit(maxBytes));
   }
-  const bytes = await readKeepsakeBytes(db, material.bucket, material.storage_path);
+  const bytes = await readPrivateFile(db, material.bucket, material.storage_path, maxBytes);
   const originalHash = sha256(bytes);
   if (material.content_sha256 && material.content_sha256.toLowerCase() !== originalHash) {
     throw new Error("The source bytes no longer match the stored checksum.");
   }
-  const originalFilename = sourceText(material.original_filename ?? material.title, 240);
   return {
-    media: await inspectKeepsakeMedia(bytes, material.mime_type ?? "", originalFilename ?? ""),
+    bytes,
+    mime,
+    timedMedia,
     sourceId,
     sourceKey: `source_material:${sourceId}`,
     originalFilename,
@@ -243,10 +268,10 @@ async function saveKeepsake(agent: AgentName, args: Record<string, unknown>, sou
     .eq("status", "copying")
     .select(ASSET_FIELDS)
     .maybeSingle();
-  assertDatabase(error, "The image copy is ready. Retry the save to finish its receipt.");
+  assertDatabase(error, "The file copy is ready. Retry the save to finish its receipt.");
   const stored = data ? data as unknown as Asset : await findAssetBySource(db, owner, sourceKey);
   if (!stored || stored.status === "copying") {
-    throw new Error("The image copy is ready. Retry the save to finish its receipt.");
+    throw new Error("The file copy is ready. Retry the save to finish its receipt.");
   }
   return JSON.stringify({
     outcome: data ? "saved" : "already_saved",
@@ -386,7 +411,7 @@ export async function viewKeepsake(agent: AgentName, input: unknown): Promise<To
     throw new Error("No accessible keepsake was found.");
   }
   const recipients = own ? await activeRecipients(db, own.id, viewer) : null;
-  const bytes = await readKeepsakeBytes(db, BUCKET, asset.storage_path);
+  const bytes = await readPrivateFile(db, BUCKET, asset.storage_path);
   if (bytes.byteLength !== asset.size_bytes || sha256(bytes) !== asset.content_sha256) {
     throw new Error("The private file no longer matches its saved receipt.");
   }
@@ -554,7 +579,7 @@ export async function shareKeepsakeInChat(agent: AgentName, input: unknown, cont
     throw new Error("Could not load the chat copy.");
   }
   if (!copy.ready_at) {
-    const bytes = await readKeepsakeBytes(db, BUCKET, asset.storage_path);
+    const bytes = await readPrivateFile(db, BUCKET, asset.storage_path);
     if (sha256(bytes) !== copy.content_sha256) {
       throw new Error("The keepsake file no longer matches the copy receipt.");
     }
@@ -604,7 +629,7 @@ export async function readPublishedKeepsakeCopy(id: string) {
   )) {
     return null;
   }
-  const bytes = await readKeepsakeBytes(db, BUCKET, chatCopyPath(copy.id));
+  const bytes = await readPrivateFile(db, BUCKET, chatCopyPath(copy.id));
   if (sha256(bytes) !== copy.content_sha256) {
     throw new Error("The chat copy no longer matches its receipt.");
   }
@@ -622,7 +647,7 @@ async function uploadVerifiedCopy(db: Database, path: string, bytes: Buffer, mim
   if (error) {
     let stored: Buffer;
     try {
-      stored = await readKeepsakeBytes(db, BUCKET, path);
+      stored = await readPrivateFile(db, BUCKET, path);
     } catch {
       throw new Error("Could not copy the file into private Storage. Retry the action.");
     }
@@ -632,7 +657,7 @@ async function uploadVerifiedCopy(db: Database, path: string, bytes: Buffer, mim
   }
 }
 
-async function readKeepsakeBytes(db: Database, bucket: string, path: string) {
+async function readPrivateFile(db: Database, bucket: string, path: string, maxBytes = MAX_KEEPSAKE_BYTES) {
   const { data, error } = await db.storage.from(bucket)
     .download(path, {}, { signal: AbortSignal.timeout(15_000) })
     .asStream();
@@ -650,9 +675,9 @@ async function readKeepsakeBytes(db: Database, bucket: string, path: string) {
         break;
       }
       size += value.byteLength;
-      if (size > MAX_KEEPSAKE_BYTES) {
+      if (size > maxBytes) {
         await reader.cancel();
-        throw new Error("Keepsake files can be at most 4 MiB.");
+        throw new Error(privateFileSizeLimit(maxBytes));
       }
       chunks.push(value);
     }
@@ -663,6 +688,12 @@ async function readKeepsakeBytes(db: Database, bucket: string, path: string) {
     throw new Error("The storage object is empty.");
   }
   return Buffer.concat(chunks, size);
+}
+
+function privateFileSizeLimit(maxBytes: number) {
+  return maxBytes === MAX_TIMED_MEDIA_BYTES
+    ? "Audio and video source files can be at most 10 MiB."
+    : "Keepsake files can be at most 4 MiB.";
 }
 
 function ownerView({ storage_path: _path, source_key: _sourceKey, ...asset }: Asset) {
