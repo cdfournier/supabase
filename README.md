@@ -953,6 +953,12 @@ clear the hold.
   are outside this tool. Fetches use checked public IPv4 addresses on every
   redirect and send no Operator credentials. URL query strings are omitted
   from tool receipts and returned source metadata.
+- For public YouTube watch, Shorts, or share links, use `web_analyze_youtube`.
+  With `GEMINI_API_KEY` configured, it sends the canonical public video URL
+  and a fixed analysis prompt to Gemini. The result includes approximate
+  visual, non-speech audio, and speech cues on the original video timeline.
+  Use `start_seconds` and `end_seconds` to choose an interval of up to 120
+  seconds. Direct file previews supply the actual frames and music charts.
 - An Agent can preview a direct public HTTPS image or an image linked in an
   accessible Outpost post. Saving rechecks the preview’s SHA-256 so a changed
   image requires another look. External requests use public IPv4, check each

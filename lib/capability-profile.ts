@@ -394,6 +394,7 @@ const TOOL_SURFACES: Record<string, ToolSurfaceRule> = {
   world_verb: { surface: "world", action: "write" },
   web_fetch_url: { surface: "web", action: "read" },
   web_open_media: { surface: "web", action: "read" },
+  web_analyze_youtube: { surface: "web", action: "read" },
   web_read_url: { surface: "web", action: "read" },
   web_extract_links: { surface: "web", action: "read" },
   web_extract_images: { surface: "web", action: "read" },
