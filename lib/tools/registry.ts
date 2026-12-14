@@ -1868,7 +1868,7 @@ export const toolDefinitions: ToolDefinition[] = [
   {
     name: "supabase_list_memories",
     description:
-      "Read the active agent's own runtime memories from Supabase. This is scoped to the current agent and cannot read another agent's rows.",
+      "Read a page of the active agent's own runtime memories from Supabase. Pass the returned next_cursor as cursor for the following page. A null next_cursor means you reached the end.",
     input_schema: {
       type: "object",
       properties: {
@@ -1879,6 +1879,11 @@ export const toolDefinitions: ToolDefinition[] = [
         limit: {
           type: "number",
           description: "Optional number of memories to return. Defaults to 20 and is capped at 50."
+        },
+        cursor: {
+          type: "string",
+          maxLength: 512,
+          description: "Optional next_cursor from the previous page. Keep the same include_inactive setting. Omit to start at the first page."
         }
       },
       required: [],

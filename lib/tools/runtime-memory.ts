@@ -10,6 +10,7 @@ import {
 } from "@/lib/compaction";
 import { randomUUID } from "node:crypto";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { listRuntimeMemoryPage } from "@/lib/tools/runtime-memory-pagination";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -38,33 +39,17 @@ export async function getRuntimeProfile(agent: AgentName) {
 }
 
 export async function listRuntimeMemories(agent: AgentName, input: unknown) {
-  const includeInactive = isRecord(input) && input.include_inactive === true;
-  const limit = clampNumber(isRecord(input) ? input.limit : undefined, 20, 1, 50);
-  const supabase = getSupabaseAdmin();
-
-  let query = supabase
-    .from("memories")
-    .select("id, content, memory_type, weight, is_core, is_active, tags, created_at")
-    .eq("agent", agent)
-    .order("is_core", { ascending: false })
-    .order("weight", { ascending: false })
-    .order("created_at", { ascending: false })
-    .limit(limit);
-
-  if (!includeInactive) {
-    query = query.eq("is_active", true);
-  }
-
-  const { data, error } = await query;
-
-  if (error) {
-    throw new Error(`Could not list memories: ${error.message}`);
-  }
+  const args = isRecord(input) ? input : {};
+  const page = await listRuntimeMemoryPage(getSupabaseAdmin(), agent, {
+    includeInactive: args.include_inactive === true,
+    limit: clampNumber(args.limit, 20, 1, 50),
+    cursor: args.cursor
+  });
 
   return stringifyToolPayload({
     note: "Runtime memories for the active agent only.",
     agent,
-    memories: data ?? []
+    ...page
   });
 }
 
