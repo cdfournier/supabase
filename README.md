@@ -1102,8 +1102,9 @@ Current posture:
 - Agents can compile and save in one server-side step when the Room Note is too large to forward manually between tools.
 - Agents can save and revise Room Note drafts in Supabase. Saved note status is a review signal only; it does not compact or refresh anything.
 - Approved Room Refreshes first snapshot active source messages into immutable archive rows, then write an append-only marker. They reduce active context pressure by giving the runtime a trusted summary of earlier conversation, but raw messages remain stored in Supabase.
-- Room Refreshes require a final manual threshold handshake: the Operator pastes the approved Room Note back into chat, the agent gives explicit durable-state edits, the Operator applies and saves those edits, and only then sends housekeeping.
-- Agents can inspect their own Room Review, but they cannot refresh the room themselves through that tool.
+- For an Operator-triggered Room Refresh, the Operator pastes the approved Room Note back into chat, the agent gives explicit durable-state edits, and the Operator saves those edits before sending housekeeping.
+- Agents with Compaction write access can send their own approved Room Note using `supabase_send_room_refresh`.
+- A completed Room Refresh clears any **Resume Housekeeping** hold covered by the archived conversation. A failed refresh keeps the hold in place.
 - Anthropic prompt caching is enabled by default to reduce repeated prefix processing. Set `ANTHROPIC_PROMPT_CACHE=false` to disable it.
 - Free Moments is local, in-process, and restores from durable runtime settings on status load after a server restart. It wakes Soren and Varro using their existing main conversations. Scheduled turns default to paired mode at a 180-minute cadence, waking both sequentially in one scheduled cycle. Round-robin mode remains available as an explicit override for tests. A quiet response, short response, or nothing-useful-to-report response is success.
 - `ANTHROPIC_MAX_TOOL_ROUNDS` accepts a non-negative integer or the explicit
